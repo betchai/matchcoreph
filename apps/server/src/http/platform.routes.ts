@@ -25,6 +25,7 @@ import {
   updateRulesetParameters,
   listDivisions,
   listCategories,
+  listClassifications,
   availableDisciplines,
 } from '../services/rulesets.js';
 import { listAudit } from '../services/audit.js';
@@ -212,6 +213,11 @@ export function platformRoutes(app: FastifyInstance): void {
   app.get('/api/rulesets/:rulesetId/categories', async (req) => {
     requireAnyPermission(req, 'ruleset.view');
     return listCategories(req.db, param(req, 'rulesetId'));
+  });
+
+  app.get('/api/rulesets/:rulesetId/classifications', async (req) => {
+    requireAnyPermission(req, 'ruleset.view');
+    return listClassifications(req.db, param(req, 'rulesetId'));
   });
 
   // ── Audit ─────────────────────────────────────────────────────────────────

@@ -1,11 +1,11 @@
 import type { Db } from '../db/client.js';
 import { uuid, notFound, badRequest, conflict } from './utils.js';
 import { audit } from './audit.js';
-import { divisionById, categoryById } from './rulesets.js';
+import { divisionById, categoryById, classificationById } from './rulesets.js';
 import { shooterById } from './shooters.js';
 import { hashPassword } from './password.js';
-import type { CompetitorStatus, Match, MatchRegistration, PaymentMode } from '@blinkscore/core';
-import { COMPETITOR_STATUSES } from '@blinkscore/core';
+import type { CompetitorStatus, Discipline, Match, MatchRegistration, PaymentMode } from '@blinkscore/core';
+import { COMPETITOR_STATUSES, disciplineName } from '@blinkscore/core';
 
 export function mapRegistration(row: Record<string, unknown>): MatchRegistration {
   return {
@@ -16,6 +16,8 @@ export function mapRegistration(row: Record<string, unknown>): MatchRegistration
     shooterNumber: String(row.shooter_number),
     divisionId: (row.division_id as string) ?? null,
     categoryId: (row.category_id as string) ?? null,
+    classificationId: (row.classification_id as string) ?? null,
+    discipline: (row.discipline as Discipline | null) ?? null,
     declaredPowerFactor: row.declared_power_factor as MatchRegistration['declaredPowerFactor'],
     squadId: (row.squad_id as string) ?? null,
     status: row.status as CompetitorStatus,
@@ -37,6 +39,67 @@ export function getRegistration(db: Db, match: Match, registrationId: string): M
   return mapRegistration(row);
 }
 
+/** Disciplines offered by a match, falling back to its ruleset's discipline. */
+function matchDisciplines(db: Db, match: Match): Discipline[] {
+  const rows = db.prepare('SELECT discipline FROM match_disciplines WHERE match_id = ?').all(match.id) as { discipline: string }[];
+  if (rows.length > 0) return rows.map((r) => r.discipline as Discipline);
+  const rs = db.prepare('SELECT discipline FROM rulesets WHERE id = ?').get(match.rulesetId) as { discipline: string } | undefined;
+  return rs ? [rs.discipline as Discipline] : [];
+}
+
+/** The discipline a registration picks when the caller does not choose one. */
+function defaultDiscipline(db: Db, match: Match): Discipline | null {
+  const allowed = matchDisciplines(db, match);
+  const rs = db.prepare('SELECT discipline FROM rulesets WHERE id = ?').get(match.rulesetId) as { discipline: string } | undefined;
+  const preferred = rs ? (rs.discipline as Discipline) : undefined;
+  if (preferred && allowed.includes(preferred)) return preferred;
+  return allowed[0] ?? null;
+}
+
+/**
+ * Keeps a registration's division/category/class consistent with its discipline.
+ *
+ * The check is deliberately lenient: it only enforces a match when the match
+ * actually offers some entry of that kind for the chosen discipline. A match can
+ * only enable divisions from a single ruleset today (per-discipline rulesets are
+ * a later phase), so on a multi-discipline match the "other" disciplines have no
+ * divisions/categories/classes to pick from — enforcing strictly would make those
+ * disciplines impossible to register. When such entries do exist, a mismatch is
+ * rejected so a PCC entrant can never be placed in a Handgun division.
+ */
+function assertDisciplineConsistency(
+  db: Db,
+  match: Match,
+  discipline: Discipline | null,
+  picks: { divisionId?: string | null; categoryId?: string | null; classificationId?: string | null },
+): void {
+  if (!discipline) return;
+  const checks = [
+    { kind: 'DIVISION', label: 'Division', table: 'divisions', joinTable: 'match_divisions', joinCol: 'division_id', id: picks.divisionId },
+    { kind: 'CATEGORY', label: 'Category', table: 'categories', joinTable: 'match_categories', joinCol: 'category_id', id: picks.categoryId },
+    { kind: 'CLASSIFICATION', label: 'Classification', table: 'classifications', joinTable: 'match_classifications', joinCol: 'classification_id', id: picks.classificationId },
+  ] as const;
+  for (const c of checks) {
+    if (!c.id) continue;
+    const row = db
+      .prepare(`SELECT discipline, name FROM ${c.table} WHERE id = ?`)
+      .get(c.id) as { discipline: string | null; name: string } | undefined;
+    if (!row || row.discipline === discipline) continue;
+    const offered = (
+      db
+        .prepare(
+          `SELECT count(*) AS c FROM ${c.joinTable} j JOIN ${c.table} t ON t.id = j.${c.joinCol} WHERE j.match_id = ? AND t.discipline = ?`,
+        )
+        .get(match.id, discipline) as { c: number }
+    ).c;
+    if (offered === 0) continue; // lenient: the match offers none of this kind for the discipline
+    throw badRequest(
+      `${c.kind}_DISCIPLINE_MISMATCH`,
+      `${c.label} "${row.name}" does not belong to the ${disciplineName(discipline)} discipline.`,
+    );
+  }
+}
+
 export function registerCompetitor(
   db: Db,
   match: Match,
@@ -44,6 +107,8 @@ export function registerCompetitor(
     shooterId: string;
     divisionId?: string | null;
     categoryId?: string | null;
+    classificationId?: string | null;
+    discipline?: Discipline | null;
     declaredPowerFactor?: string;
     squadId?: string | null;
     matchNumber?: string | null;
@@ -83,6 +148,27 @@ export function registerCompetitor(
       .get(match.id, input.categoryId);
     if (!catInMatch) throw badRequest('CATEGORY_NOT_IN_MATCH', 'This category is not enabled for the match.');
   }
+  if (input.classificationId) {
+    const clsInMatch = db
+      .prepare('SELECT id FROM match_classifications WHERE match_id = ? AND classification_id = ?')
+      .get(match.id, input.classificationId);
+    if (!clsInMatch) throw badRequest('CLASSIFICATION_NOT_IN_MATCH', 'This classification is not enabled for the match.');
+  }
+  let discipline: Discipline | null;
+  if (input.discipline === undefined) {
+    discipline = defaultDiscipline(db, match);
+  } else if (input.discipline === null) {
+    discipline = null;
+  } else if (!matchDisciplines(db, match).includes(input.discipline)) {
+    throw badRequest('DISCIPLINE_NOT_IN_MATCH', 'This discipline is not offered by the match.');
+  } else {
+    discipline = input.discipline;
+  }
+  assertDisciplineConsistency(db, match, discipline, {
+    divisionId: input.divisionId ?? null,
+    categoryId: input.categoryId ?? null,
+    classificationId: input.classificationId ?? null,
+  });
 
   const id = uuid();
   const now = new Date().toISOString();
@@ -90,8 +176,8 @@ export function registerCompetitor(
   const paymentMode = input.paid ? (input.paymentMode ?? 'CASH') : (input.paymentMode ?? null);
   db.prepare(
     `INSERT INTO match_registrations
-      (id, match_id, organization_id, shooter_id, shooter_number, division_id, category_id, declared_power_factor, squad_id, status, match_number, notes, score_pin_hash, paid, payment_mode, registered_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'REGISTERED', ?, NULL, ?, ?, ?, ?, ?)`,
+      (id, match_id, organization_id, shooter_id, shooter_number, division_id, category_id, classification_id, discipline, declared_power_factor, squad_id, status, match_number, notes, score_pin_hash, paid, payment_mode, registered_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'REGISTERED', ?, NULL, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     match.id,
@@ -100,6 +186,8 @@ export function registerCompetitor(
     shooter.shooterNumber,
     input.divisionId ?? null,
     input.categoryId ?? null,
+    input.classificationId ?? null,
+    discipline,
     powerFactor,
     input.squadId ?? null,
     input.matchNumber ?? null,
@@ -116,7 +204,7 @@ export function registerCompetitor(
     action: 'COMPETITOR_REGISTERED',
     entity: 'match_registrations',
     entityId: id,
-    newValue: { shooterId: shooter.id, divisionId: input.divisionId, squadId: input.squadId },
+    newValue: { shooterId: shooter.id, divisionId: input.divisionId, categoryId: input.categoryId, classificationId: input.classificationId, discipline, squadId: input.squadId },
   });
   return getRegistration(db, match, id);
 }
@@ -148,11 +236,13 @@ export function listRegistrations(
     .prepare(
       `SELECT r.*, s.first_name AS shooter_first_name, s.last_name AS shooter_last_name, s.nickname AS shooter_nickname,
               s.home_club AS shooter_club, d.name AS division_name, d.code AS division_code,
-              c.name AS category_name, c.code AS category_code, sq.name AS squad_name
+              c.name AS category_name, c.code AS category_code,
+              cl.name AS classification_name, cl.code AS classification_code, sq.name AS squad_name
        FROM match_registrations r
        JOIN shooters s ON s.id = r.shooter_id
        LEFT JOIN divisions d ON d.id = r.division_id
        LEFT JOIN categories c ON c.id = r.category_id
+       LEFT JOIN classifications cl ON cl.id = r.classification_id
        LEFT JOIN squads sq ON sq.id = r.squad_id
        WHERE ${where.join(' AND ')}
        ORDER BY s.last_name, s.first_name
@@ -175,6 +265,11 @@ export function listRegistrations(
     categoryId: (r.category_id as string) ?? null,
     categoryName: (r.category_name as string) ?? null,
     categoryCode: (r.category_code as string) ?? null,
+    classificationId: (r.classification_id as string) ?? null,
+    classificationName: (r.classification_name as string) ?? null,
+    classificationCode: (r.classification_code as string) ?? null,
+    discipline: (r.discipline as string) ?? null,
+    disciplineName: r.discipline ? disciplineName(r.discipline as Discipline) : null,
     declaredPowerFactor: r.declared_power_factor,
     squadId: (r.squad_id as string) ?? null,
     squadName: (r.squad_name as string) ?? null,
@@ -191,7 +286,7 @@ export function updateRegistration(
   db: Db,
   match: Match,
   registration: MatchRegistration,
-  patch: { divisionId?: string | null; categoryId?: string | null; declaredPowerFactor?: string; squadId?: string | null; matchNumber?: string | null; notes?: string | null; scorePin?: string | null; paid?: boolean; paymentMode?: string | null },
+  patch: { divisionId?: string | null; categoryId?: string | null; classificationId?: string | null; discipline?: Discipline | null; declaredPowerFactor?: string; squadId?: string | null; matchNumber?: string | null; notes?: string | null; scorePin?: string | null; paid?: boolean; paymentMode?: string | null },
   actor: { userId: string; username: string | null },
 ): MatchRegistration {
   if (patch.divisionId && patch.divisionId !== registration.divisionId) {
@@ -206,6 +301,22 @@ export function updateRegistration(
     const inMatch = db.prepare('SELECT id FROM match_categories WHERE match_id = ? AND category_id = ?').get(match.id, patch.categoryId);
     if (!inMatch) throw badRequest('CATEGORY_NOT_IN_MATCH', 'This category is not enabled for the match.');
   }
+  if (patch.classificationId && patch.classificationId !== registration.classificationId) {
+    const inMatch = db
+      .prepare('SELECT id FROM match_classifications WHERE match_id = ? AND classification_id = ?')
+      .get(match.id, patch.classificationId);
+    if (!inMatch) throw badRequest('CLASSIFICATION_NOT_IN_MATCH', 'This classification is not enabled for the match.');
+  }
+  if (patch.discipline !== undefined && patch.discipline !== null && !matchDisciplines(db, match).includes(patch.discipline)) {
+    throw badRequest('DISCIPLINE_NOT_IN_MATCH', 'This discipline is not offered by the match.');
+  }
+  // The discipline may be changing here, so validate against the values this
+  // update will leave in place.
+  assertDisciplineConsistency(db, match, patch.discipline === undefined ? registration.discipline : patch.discipline, {
+    divisionId: patch.divisionId === undefined ? registration.divisionId : patch.divisionId,
+    categoryId: patch.categoryId === undefined ? registration.categoryId : patch.categoryId,
+    classificationId: patch.classificationId === undefined ? registration.classificationId : patch.classificationId,
+  });
   const existingHash = (db.prepare('SELECT score_pin_hash FROM match_registrations WHERE id = ?').get(registration.id) as { score_pin_hash: string | null }).score_pin_hash;
   let pinHash: string | null;
   if (patch.scorePin === undefined) {
@@ -233,10 +344,12 @@ export function updateRegistration(
     paymentMode = registration.paymentMode ?? null;
   }
   db.prepare(
-    `UPDATE match_registrations SET division_id=?, category_id=?, declared_power_factor=?, squad_id=?, match_number=?, notes=?, score_pin_hash=?, paid=?, payment_mode=?, status=?, updated_at=? WHERE id=?`,
+    `UPDATE match_registrations SET division_id=?, category_id=?, classification_id=?, discipline=?, declared_power_factor=?, squad_id=?, match_number=?, notes=?, score_pin_hash=?, paid=?, payment_mode=?, status=?, updated_at=? WHERE id=?`,
   ).run(
     patch.divisionId === undefined ? registration.divisionId : patch.divisionId,
     patch.categoryId === undefined ? registration.categoryId : patch.categoryId,
+    patch.classificationId === undefined ? registration.classificationId : patch.classificationId,
+    patch.discipline === undefined ? registration.discipline : patch.discipline,
     patch.declaredPowerFactor ?? registration.declaredPowerFactor,
     patch.squadId === undefined ? registration.squadId : patch.squadId,
     patch.matchNumber === undefined ? registration.matchNumber : patch.matchNumber,
@@ -259,6 +372,43 @@ export function updateRegistration(
     newValue: { ...registration, ...patch },
   });
   return getRegistration(db, match, registration.id);
+}
+
+/**
+ * Assigns a shooting-experience class to many registrations at once. When
+ * `onlyUnclassified` is true (the default) only registrations that currently
+ * have no class are touched, so re-running is safe.
+ */
+export function bulkAssignClassification(
+  db: Db,
+  match: Match,
+  input: { classificationId: string | null; onlyUnclassified?: boolean },
+  actor: { userId: string; username: string | null },
+): { updated: number } {
+  if (input.classificationId) {
+    const inMatch = db
+      .prepare('SELECT id FROM match_classifications WHERE match_id = ? AND classification_id = ?')
+      .get(match.id, input.classificationId);
+    if (!inMatch) throw badRequest('CLASSIFICATION_NOT_IN_MATCH', 'This classification is not enabled for the match.');
+  }
+  const only = input.onlyUnclassified !== false;
+  const now = new Date().toISOString();
+  const result = db
+    .prepare(
+      `UPDATE match_registrations SET classification_id = ?, updated_at = ?
+       WHERE match_id = ?${only ? ' AND classification_id IS NULL' : ''}`,
+    )
+    .run(input.classificationId ?? null, now, match.id);
+  audit(db, {
+    organizationId: match.organizationId,
+    userId: actor.userId,
+    username: actor.username,
+    action: 'MATCH_MODIFIED',
+    entity: 'match_registrations',
+    entityId: match.id,
+    newValue: { classificationId: input.classificationId, onlyUnclassified: only, updated: result.changes },
+  });
+  return { updated: result.changes };
 }
 
 export function resetRegistrationPin(
@@ -387,13 +537,15 @@ export function listAttendance(db: Db, match: Match): Record<string, unknown>[] 
 export function registrationsCsv(db: Db, match: Match): { filename: string; csv: string } {
   const rows = db
     .prepare(
-      `SELECT r.shooter_number, r.match_number, r.status, r.paid, r.payment_mode, r.score_pin_hash, r.registered_at,
+      `SELECT r.shooter_number, r.match_number, r.status, r.paid, r.payment_mode, r.score_pin_hash, r.registered_at, r.discipline,
               s.first_name, s.last_name, s.nickname, s.gender, s.home_club, s.ppsa_membership_number,
-              r.declared_power_factor, d.name AS division_name, c.name AS category_name, sq.name AS squad_name
+              r.declared_power_factor, d.name AS division_name, c.name AS category_name,
+              cl.name AS classification_name, sq.name AS squad_name
        FROM match_registrations r
        JOIN shooters s ON s.id = r.shooter_id
        LEFT JOIN divisions d ON d.id = r.division_id
        LEFT JOIN categories c ON c.id = r.category_id
+       LEFT JOIN classifications cl ON cl.id = r.classification_id
        LEFT JOIN squads sq ON sq.id = r.squad_id
        WHERE r.match_id = ?
        ORDER BY s.last_name, s.first_name`,
@@ -411,6 +563,8 @@ export function registrationsCsv(db: Db, match: Match): { filename: string; csv:
     'Club',
     'Division',
     'Category',
+    'Class',
+    'Discipline',
     'Power Factor',
     'Squad',
     'Match Order',
@@ -434,6 +588,8 @@ export function registrationsCsv(db: Db, match: Match): { filename: string; csv:
         r.home_club,
         r.division_name,
         r.category_name,
+        r.classification_name,
+        r.discipline ? disciplineName(r.discipline as Discipline) : '',
         r.declared_power_factor,
         r.squad_name,
         r.match_number,

@@ -139,6 +139,7 @@ export function Field({ label, hint, required, children }: { label: string; hint
 const badgeTones = {
   slate: 'bg-[#343639] text-[#c3cad2]',
   sky: 'bg-[#1e3a58] text-[#9cc8ec]',
+  teal: 'bg-[#1d4b4a] text-[#8fdad6]',
   violet: 'bg-[#33255b] text-[#c9b8f0]',
   emerald: 'bg-[#1f4a35] text-[#7adead]',
   amber: 'bg-[#59451a] text-[#f2d27c]',

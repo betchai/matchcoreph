@@ -34,6 +34,9 @@ type Registration = {
   firstName: string;
   lastName: string;
   divisionName: string | null;
+  classificationName: string | null;
+  discipline: string | null;
+  disciplineName: string | null;
   squadName: string | null;
   declaredPowerFactor: string;
   status: string;
@@ -737,8 +740,10 @@ export default function ScoringPage() {
               <tr>
                 <Th>Competitor</Th>
                 <Th>Division</Th>
+                <Th>Discipline</Th>
+                <Th>Class</Th>
                 <Th>PF</Th>
-                <Th>Order</Th>
+                <Th>Squad</Th>
                 <Th>Time</Th>
                 <Th>{isTimeScoring ? 'Adjust' : 'Points'}</Th>
                 <Th>{isTimeScoring ? 'Final' : 'HF'}</Th>
@@ -749,7 +754,7 @@ export default function ScoringPage() {
             <tbody>
               {visibleRegs.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-0">
+                  <td colSpan={11} className="p-0">
                     {registrations.length === 0 ? <Empty>No competitors registered.</Empty> : <Empty>No competitors match your search.</Empty>}
                   </td>
                 </tr>
@@ -764,6 +769,8 @@ export default function ScoringPage() {
                         <span className="ml-2 text-xs text-muted">#{reg.declaredPowerFactor}</span>
                       </Td>
                       <Td><Badge tone="sky">{reg.divisionName ?? '—'}</Badge></Td>
+                      <Td><Badge tone="teal">{reg.disciplineName ?? '—'}</Badge></Td>
+                      <Td><Badge tone="violet">{reg.classificationName ?? '—'}</Badge></Td>
                       <Td><Badge tone="slate">{reg.declaredPowerFactor}</Badge></Td>
                       <Td>{reg.squadName ?? '—'}</Td>
                       <Td mono>{score?.timeSeconds != null ? score.timeSeconds.toFixed(2) : '—'}</Td>

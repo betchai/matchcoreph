@@ -3,7 +3,7 @@ import { migrate, type Db } from '../src/db/client.js';
 import { buildApp } from '../src/index.js';
 import { createUser } from '../src/services/users.js';
 import { createOrganization } from '../src/services/orgs.js';
-import { createRuleset, seedCategoriesForRuleset, seedDivisionsForRuleset } from '../src/services/rulesets.js';
+import { createRuleset, seedCategoriesForRuleset, seedClassificationsForRuleset, seedDivisionsForRuleset } from '../src/services/rulesets.js';
 import { createMatch, setMatchDisciplines, setMatchRuleset, setMatchDivisionsCategories, publishMatch } from '../src/services/matches.js';
 import { createStage, setStageTargets } from '../src/services/stages.js';
 import { createSquad } from '../src/services/squads.js';
@@ -50,6 +50,7 @@ export async function seedUniverse(): Promise<TestUniverse> {
   const ruleset = createRuleset(db, { organizationId: null, name: 'Test Handgun', organizationCode: 'PPSA', discipline: 'HANDGUN', version: '1.0', effectiveDate: '2026-01-01', seedDivisionsAndCategories: true }, actor);
   seedDivisionsForRuleset(db, ruleset.id, 'HANDGUN', actor);
   seedCategoriesForRuleset(db, ruleset.id, 'HANDGUN', actor);
+  seedClassificationsForRuleset(db, ruleset.id, 'HANDGUN', actor);
 
   const divisions = db.prepare('SELECT id, name FROM divisions WHERE ruleset_id = ?').all(ruleset.id) as { id: string; name: string }[];
   const cats = db.prepare('SELECT id, name FROM categories WHERE ruleset_id = ?').all(ruleset.id) as { id: string; name: string }[];

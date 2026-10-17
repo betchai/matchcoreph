@@ -14,6 +14,8 @@ import {
   type EnterScoreInput,
 } from '../services/scores.js';
 import {
+  getClassificationStandings,
+  getDisciplineStandings,
   getDivisionStandings,
   getMatchResults,
   getStageResults,
@@ -277,6 +279,18 @@ export function scoringRoutes(app: FastifyInstance): void {
     return getDivisionStandings(req.db, m, param(req, 'divisionId'));
   });
 
+  app.get('/api/orgs/:orgId/matches/:matchId/results/classification/:classificationId', async (req) => {
+    const { orgId } = orgScope(req, param(req, 'orgId'), 'results.live');
+    const m = loadMatch(req, orgId, param(req, 'matchId'));
+    return getClassificationStandings(req.db, m, param(req, 'classificationId'));
+  });
+
+  app.get('/api/orgs/:orgId/matches/:matchId/results/discipline/:discipline', async (req) => {
+    const { orgId } = orgScope(req, param(req, 'orgId'), 'results.live');
+    const m = loadMatch(req, orgId, param(req, 'matchId'));
+    return getDisciplineStandings(req.db, m, param(req, 'discipline'));
+  });
+
   app.get('/api/orgs/:orgId/matches/:matchId/results/stages', async (req) => {
     const { orgId } = orgScope(req, param(req, 'orgId'), 'results.live');
     const m = loadMatch(req, orgId, param(req, 'matchId'));
@@ -339,7 +353,13 @@ export function scoringRoutes(app: FastifyInstance): void {
   app.get('/api/orgs/:orgId/matches/:matchId/reports/results.csv', async (req, reply) => {
     const { orgId } = orgScope(req, param(req, 'orgId'), 'reports.generate');
     const m = loadMatch(req, orgId, param(req, 'matchId'));
-    return sendFile(reply, matchResultsCsv(req.db, m), 'text/csv; charset=utf-8', `results-${m.id}.csv`);
+    const csv = matchResultsCsv(req.db, m, {
+      classificationId: queryStr(req, 'classificationId'),
+      divisionId: queryStr(req, 'divisionId'),
+      categoryId: queryStr(req, 'categoryId'),
+      discipline: queryStr(req, 'discipline'),
+    });
+    return sendFile(reply, csv, 'text/csv; charset=utf-8', `results-${m.id}.csv`);
   });
 
   app.get('/api/orgs/:orgId/matches/:matchId/reports/scorecards.csv', async (req, reply) => {
@@ -351,7 +371,7 @@ export function scoringRoutes(app: FastifyInstance): void {
   app.get('/api/orgs/:orgId/matches/:matchId/reports/results.html', async (req, reply) => {
     const { orgId } = orgScope(req, param(req, 'orgId'), 'reports.generate');
     const m = loadMatch(req, orgId, param(req, 'matchId'));
-    return sendFile(reply, standingsHtml(req.db, m), 'text/html; charset=utf-8', `results-${m.id}.html`);
+    return sendFile(reply, standingsHtml(req.db, m, { classificationId: queryStr(req, 'classificationId'), discipline: queryStr(req, 'discipline') }), 'text/html; charset=utf-8', `results-${m.id}.html`);
   });
 
   app.get('/api/orgs/:orgId/matches/:matchId/reports/scorecards.html', async (req, reply) => {
@@ -363,6 +383,6 @@ export function scoringRoutes(app: FastifyInstance): void {
   app.get('/api/orgs/:orgId/matches/:matchId/reports/certificates.html', async (req, reply) => {
     const { orgId } = orgScope(req, param(req, 'orgId'), 'reports.generate');
     const m = loadMatch(req, orgId, param(req, 'matchId'));
-    return sendFile(reply, certificatesHtml(req.db, m), 'text/html; charset=utf-8', `certificates-${m.id}.html`);
+    return sendFile(reply, certificatesHtml(req.db, m, { classificationId: queryStr(req, 'classificationId'), discipline: queryStr(req, 'discipline') }), 'text/html; charset=utf-8', `certificates-${m.id}.html`);
   });
 }

@@ -20,8 +20,9 @@ type MatchView = {
   registrationsPaid: number;
   feesCollected: number;
   disciplineCodes: string[];
-  divisions: { id: string; code: string; name: string }[];
-  categories: { id: string; code: string; name: string }[];
+  divisions: { id: string; code: string; name: string; discipline: string }[];
+  categories: { id: string; code: string; name: string; discipline: string }[];
+  classifications: { id: string; code: string; name: string; discipline: string }[];
   stageCount: number;
   squadCount: number;
   registrationCount: number;
@@ -32,9 +33,10 @@ type MatchView = {
 type RulesetRow = { id: string; name: string; organizationCode: string; discipline: string; version: string; status: string };
 type Division = { id: string; code: string; name: string; discipline: string; majorAllowed: boolean; maximumCapacity: number | null };
 type Category = { id: string; code: string; name: string };
+type Classification = { id: string; code: string; name: string };
 type SquadRow = { id: string; name: string; memberCount: number; stageNumber: number | null };
 type StageRow = { id: string; number: number; name: string };
-type RegistrationRow = { id: string; shooterId: string; firstName: string; lastName: string; divisionId: string | null; divisionName: string | null; categoryId: string | null; declaredPowerFactor: string; squadId: string | null; squadName: string | null; status: string; hasScorePin?: boolean; paid: boolean; paymentMode: string | null };
+type RegistrationRow = { id: string; shooterId: string; firstName: string; lastName: string; divisionId: string | null; divisionName: string | null; categoryId: string | null; classificationId: string | null; discipline: string | null; declaredPowerFactor: string; squadId: string | null; squadName: string | null; status: string; hasScorePin?: boolean; paid: boolean; paymentMode: string | null };
 type ShooterRow = { id: string; shooterNumber: string; firstName: string; lastName: string; nickname: string | null; homeClub: string | null };
 
 const DISCIPLINE_LABELS: Record<string, string> = {
@@ -51,7 +53,7 @@ const STEPS: { key: StepKey; label: string }[] = [
   { key: 'basic', label: '1. Basics' },
   { key: 'disciplines', label: '2. Disciplines' },
   { key: 'ruleset', label: '3. Ruleset' },
-  { key: 'divisions', label: '4. Divisions & categories' },
+  { key: 'divisions', label: '4. Divisions, categories & classes' },
   { key: 'squads', label: '5. Squads' },
   { key: 'registrations', label: '6. Registrations' },
   { key: 'publish', label: '7. Publish' },
@@ -170,7 +172,7 @@ export default function ConfigurePage() {
           {step === 'ruleset' && <RulesetForm view={view} orgId={orgId} matchId={matchId} canEdit={canEdit} onSaved={reloadView} setError={setError} setNotice={setNotice} />}
           {step === 'divisions' && <DivisionsForm view={view} orgId={orgId} matchId={matchId} canEdit={canEdit} onSaved={reloadView} setError={setError} setNotice={setNotice} />}
           {step === 'squads' && <SquadsForm orgId={orgId} matchId={matchId} canEdit={canEdit} onSaved={reloadView} setError={setError} setNotice={setNotice} />}
-          {step === 'registrations' && <RegistrationsForm orgId={orgId} matchId={matchId} matchName={view.name} registrationFee={view.registrationFee} divisions={view.divisions} categories={view.categories} canRegister={canRegister} onSaved={reloadView} setError={setError} setNotice={setNotice} />}
+          {step === 'registrations' && <RegistrationsForm orgId={orgId} matchId={matchId} matchName={view.name} registrationFee={view.registrationFee} divisions={view.divisions} categories={view.categories} classifications={view.classifications} disciplines={view.disciplineCodes} defaultDiscipline={view.ruleset?.discipline ?? ''} canRegister={canRegister} onSaved={reloadView} setError={setError} setNotice={setNotice} />}
           {step === 'publish' && <PublishForm view={view} orgId={orgId} matchId={matchId} wizard={wizard} completedCount={completedCount} canEdit={canEdit} onSaved={reloadView} setError={setError} setNotice={setNotice} />}
         </div>
       </div>
@@ -445,8 +447,10 @@ function DivisionsForm({ view, orgId, matchId, canEdit, onSaved, setError, setNo
   const rulesetId = view.ruleset?.id;
   const [divisions, setDivisions] = useState<Division[] | null>(null);
   const [categories, setCategories] = useState<Category[] | null>(null);
+  const [classifications, setClassifications] = useState<Classification[] | null>(null);
   const [selDivs, setSelDivs] = useState<string[]>(view.divisions.map((d) => d.id));
   const [selCats, setSelCats] = useState<string[]>(view.categories.map((c) => c.id));
+  const [selClss, setSelClss] = useState<string[]>(view.classifications.map((c) => c.id));
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -455,10 +459,12 @@ function DivisionsForm({ view, orgId, matchId, canEdit, onSaved, setError, setNo
     Promise.all([
       api<Division[]>(`/api/rulesets/${rulesetId}/divisions`),
       api<Category[]>(`/api/rulesets/${rulesetId}/categories`),
+      api<Classification[]>(`/api/rulesets/${rulesetId}/classifications`),
     ])
-      .then(([d, c]) => {
+      .then(([d, c, cl]) => {
         setDivisions(d);
         setCategories(c);
+        setClassifications(cl);
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load divisions'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -470,9 +476,9 @@ function DivisionsForm({ view, orgId, matchId, canEdit, onSaved, setError, setNo
     try {
       await api(`/api/orgs/${orgId}/matches/${matchId}/divisions-categories`, {
         method: 'POST',
-        json: { divisionIds: selDivs, categoryIds: selCats },
+        json: { divisionIds: selDivs, categoryIds: selCats, classificationIds: selClss },
       });
-      setNotice('Divisions & categories saved.');
+      setNotice('Divisions, categories & classes saved.');
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save divisions');
@@ -482,15 +488,15 @@ function DivisionsForm({ view, orgId, matchId, canEdit, onSaved, setError, setNo
   }
 
   if (!rulesetId) {
-    return <FieldBlock title="Divisions & categories"><Empty>Select a ruleset first.</Empty></FieldBlock>;
+    return <FieldBlock title="Divisions, categories & classes"><Empty>Select a ruleset first.</Empty></FieldBlock>;
   }
-  if (divisions === null || categories === null) return <Spinner />;
+  if (divisions === null || categories === null || classifications === null) return <Spinner />;
 
   const toggle = (list: string[], set: (v: string[]) => void, id: string) =>
     set(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
   return (
-    <FieldBlock title="Divisions & categories">
+    <FieldBlock title="Divisions, categories & classes">
       <h4 className="mb-2 text-xs font-medium uppercase tracking-wider text-muted">Divisions <span className="ml-1 text-pink" title="Required">*</span></h4>
       <div className="mb-5 grid gap-2 sm:grid-cols-2">
         {divisions.map((d) => {
@@ -532,6 +538,26 @@ function DivisionsForm({ view, orgId, matchId, canEdit, onSaved, setError, setNo
                 {c.name}
               </span>
               <input type="checkbox" checked={active} onChange={() => toggle(selCats, setSelCats, c.id)} className="sr-only" />
+            </label>
+          );
+        })}
+      </div>
+      <h4 className="mb-2 mt-5 text-xs font-medium uppercase tracking-wider text-muted">Level of shooting experience (classes)</h4>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {classifications.map((c) => {
+          const active = selClss.includes(c.id);
+          return (
+            <label
+              key={c.id}
+              className={`flex cursor-pointer items-center justify-between rounded-lg border px-3 py-2 text-sm transition ${
+                active ? 'border-amber/40 bg-amber/[0.08] text-amber' : 'border-line bg-panel text-muted hover:border-brand/50'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                {active ? <CheckCircle2 className="h-4 w-4 text-amber" /> : <Circle className="h-4 w-4 text-[#5a5e63]" />}
+                {c.name}
+              </span>
+              <input type="checkbox" checked={active} onChange={() => toggle(selClss, setSelClss, c.id)} className="sr-only" />
             </label>
           );
         })}
@@ -673,13 +699,16 @@ function SquadsForm({ orgId, matchId, canEdit, onSaved, setError, setNotice }: {
   );
 }
 
-function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisions, categories, canRegister, onSaved, setError, setNotice }: {
+function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisions, categories, classifications, disciplines, defaultDiscipline, canRegister, onSaved, setError, setNotice }: {
   orgId: string;
   matchId: string;
   matchName: string;
   registrationFee: number;
-  divisions: { id: string; code: string; name: string }[];
-  categories: { id: string; code: string; name: string }[];
+  divisions: { id: string; code: string; name: string; discipline: string }[];
+  categories: { id: string; code: string; name: string; discipline: string }[];
+  classifications: { id: string; code: string; name: string; discipline: string }[];
+  disciplines: string[];
+  defaultDiscipline: string;
   canRegister: boolean;
   onSaved: () => void;
   setError: (s: string) => void;
@@ -692,12 +721,16 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
   const [shooterId, setShooterId] = useState('');
   const [divisionId, setDivisionId] = useState('');
   const [categoryId, setCategoryId] = useState('');
+  const [classificationId, setClassificationId] = useState('');
+  const [discipline, setDiscipline] = useState(defaultDiscipline || disciplines[0] || '');
   const [squadId, setSquadId] = useState('');
   const [pf, setPf] = useState('MINOR');
   const [pin, setPin] = useState('0000');
   const [payment, setPayment] = useState('');
   const [busy, setBusy] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
+  const [bulkClass, setBulkClass] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const PAYMENT_OPTIONS = [
     { value: '', label: 'Unpaid' },
@@ -729,6 +762,20 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
 
   const addShooterVisible = search.trim().length >= 1 && (shooters?.length ?? 0) === 0;
 
+  // Phase 1: when the match runs more than one discipline, scope the
+  // division/category/class choices to the chosen discipline. This is lenient —
+  // if the match offers nothing of a kind for that discipline (which happens
+  // until per-discipline rulesets exist), the full list is shown so those
+  // competitors can still be registered.
+  const scoped = <T extends { discipline: string }>(items: T[]): T[] => {
+    if (disciplines.length <= 1 || !discipline) return items;
+    const matching = items.filter((i) => i.discipline === discipline);
+    return matching.length > 0 ? matching : items;
+  };
+  const divisionOptions = scoped(divisions);
+  const categoryOptions = scoped(categories);
+  const classificationOptions = scoped(classifications);
+
   async function register(e: React.FormEvent) {
     e.preventDefault();
     if (!shooterId) return;
@@ -738,12 +785,14 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
     try {
       await api(`/api/orgs/${orgId}/matches/${matchId}/registrations`, {
         method: 'POST',
-        json: { shooterId, divisionId: divisionId || null, categoryId: categoryId || null, declaredPowerFactor: pf, squadId: squadId || null, scorePin: pin, paid: payment !== '', paymentMode: payment || null },
+        json: { shooterId, divisionId: divisionId || null, categoryId: categoryId || null, classificationId: classificationId || null, discipline: discipline || null, declaredPowerFactor: pf, squadId: squadId || null, scorePin: pin, paid: payment !== '', paymentMode: payment || null },
       });
       setShooterId('');
       setSearch('');
       setDivisionId('');
       setCategoryId('');
+      setClassificationId('');
+      setDiscipline(defaultDiscipline || disciplines[0] || '');
       setSquadId('');
       setPin('0000');
       setPayment('');
@@ -793,7 +842,28 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
     }
   }
 
+  async function bulkAssign() {
+    if (!bulkClass) return;
+    setBulkBusy(true);
+    setError('');
+    try {
+      const res = await api<{ updated: number }>(`/api/orgs/${orgId}/matches/${matchId}/registrations/classification-bulk`, {
+        method: 'POST',
+        json: { classificationId: bulkClass === 'clear' ? null : bulkClass, onlyUnclassified: bulkClass !== 'clear' },
+      });
+      const name = classifications.find((c) => c.id === bulkClass)?.name ?? 'No class';
+      setNotice(bulkClass === 'clear' ? `Cleared the class on ${res.updated} competitor(s).` : `Assigned "${name}" to ${res.updated} competitor(s).`);
+      load();
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not assign class');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   if (rows === null) return <Spinner />;
+  const unclassifiedCount = rows.filter((r) => !r.classificationId).length;
   return (
     <FieldBlock title={`Competitors (${rows.length})`}>
       <div className="mb-3 flex items-center justify-between">
@@ -812,6 +882,21 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
         </div>
       </div>
 
+      {canRegister && rows.length > 0 && classifications.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-app px-3 py-2">
+          <span className="text-xs font-medium uppercase tracking-wider text-muted">Bulk class</span>
+          <Select value={bulkClass} onChange={(e) => setBulkClass(e.target.value)} className="w-52 px-2 py-1 text-xs">
+            <option value="">Choose a class…</option>
+            {classifications.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            <option value="clear">Clear class (all)</option>
+          </Select>
+          <Button kind="ghost" onClick={() => void bulkAssign()} disabled={!bulkClass || bulkBusy}>
+            {bulkBusy ? <Spinner className="h-4 w-4" /> : null}
+            {bulkClass === 'clear' ? `Clear on all (${rows.length})` : `Assign to unclassified (${unclassifiedCount})`}
+          </Button>
+        </div>
+      )}
+
       {formOpen && (
         <form onSubmit={register} className="mb-4 rounded-lg border border-line bg-app p-3">
           <div className="grid gap-3 sm:grid-cols-2">
@@ -827,16 +912,41 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
                 placeholder="Type a name or membership number…"
               />
             </Field>
+            <Field label="Discipline" hint={disciplines.length <= 1 ? (disciplines.length === 1 ? 'The only discipline this match offers' : 'No disciplines set on this match') : 'Which discipline this shooter is competing in'}>
+              <Select
+                value={discipline}
+                onChange={(e) => {
+                  setDiscipline(e.target.value);
+                  // Dependent picks may no longer belong to the new discipline.
+                  setDivisionId('');
+                  setCategoryId('');
+                  setClassificationId('');
+                }}
+                disabled={disciplines.length <= 1}
+              >
+                {disciplines.length === 0 ? (
+                  <option value="">—</option>
+                ) : (
+                  disciplines.map((d) => <option key={d} value={d}>{DISCIPLINE_LABELS[d] ?? d}</option>)
+                )}
+              </Select>
+            </Field>
             <Field label="Division">
               <Select value={divisionId} onChange={(e) => setDivisionId(e.target.value)}>
                 <option value="">—</option>
-                {divisions.map((d) => <option key={d.id} value={d.id}>{d.name} ({d.code})</option>)}
+                {divisionOptions.map((d) => <option key={d.id} value={d.id}>{d.name} ({d.code})</option>)}
               </Select>
             </Field>
             <Field label="Category">
               <Select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
                 <option value="">—</option>
-                {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                {categoryOptions.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </Select>
+            </Field>
+            <Field label="Class (experience)">
+              <Select value={classificationId} onChange={(e) => setClassificationId(e.target.value)}>
+                <option value="">—</option>
+                {classificationOptions.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </Select>
             </Field>
             <Field label="Power factor">
@@ -887,11 +997,12 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
               <tr>
                 <Th>Competitor</Th>
                 <Th>Division</Th>
+                <Th>Discipline</Th>
                 <Th>Category</Th>
+                <Th>Class</Th>
                 <Th>PF</Th>
                 <Th>Squad</Th>
                 <Th>Status</Th>
-                <Th>Order</Th>
                 <Th>Verify</Th>
                 <Th>Paid</Th>
               </tr>
@@ -901,6 +1012,24 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
                 <tr key={r.id}>
                   <Td><span className="font-medium">{r.lastName}, {r.firstName}</span></Td>
                   <Td><span className="text-muted">{r.divisionName ?? '—'}</span></Td>
+                  <Td>
+                    {canRegister && r.status === 'REGISTERED' ? (
+                      <Select
+                        className="w-32 px-2 py-1 text-xs"
+                        value={r.discipline ?? ''}
+                        onChange={(e) => {
+                          void api(`/api/orgs/${orgId}/matches/${matchId}/registrations/${r.id}`, { method: 'PATCH', json: { discipline: e.target.value || null } })
+                            .then(load)
+                            .catch((err) => setError(err instanceof Error ? err.message : 'Could not update discipline'));
+                        }}
+                      >
+                        <option value="">—</option>
+                        {disciplines.map((d) => <option key={d} value={d}>{DISCIPLINE_LABELS[d] ?? d}</option>)}
+                      </Select>
+                    ) : (
+                      <span className="text-muted">{r.discipline ? (DISCIPLINE_LABELS[r.discipline] ?? r.discipline) : '—'}</span>
+                    )}
+                  </Td>
                   <Td>
                     {canRegister && r.status === 'REGISTERED' ? (
                       <Select
@@ -917,6 +1046,24 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
                       </Select>
                     ) : (
                       <span className="text-muted">{categories.find((c) => c.id === r.categoryId)?.name ?? '—'}</span>
+                    )}
+                  </Td>
+                  <Td>
+                    {canRegister && r.status === 'REGISTERED' ? (
+                      <Select
+                        className="w-32 px-2 py-1 text-xs"
+                        value={r.classificationId ?? ''}
+                        onChange={(e) => {
+                          void api(`/api/orgs/${orgId}/matches/${matchId}/registrations/${r.id}`, { method: 'PATCH', json: { classificationId: e.target.value || null } })
+                            .then(load)
+                            .catch((err) => setError(err instanceof Error ? err.message : 'Could not update class'));
+                        }}
+                      >
+                        <option value="">—</option>
+                        {classifications.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </Select>
+                    ) : (
+                      <span className="text-muted">{classifications.find((c) => c.id === r.classificationId)?.name ?? '—'}</span>
                     )}
                   </Td>
                   <Td><span className="text-muted">{r.declaredPowerFactor}</span></Td>
@@ -957,7 +1104,6 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
                       <Badge tone={r.status === 'DQ' ? 'rose' : r.status === 'CHECKED_IN' ? 'emerald' : 'slate'}>{r.status}</Badge>
                     )}
                   </Td>
-                  <Td><span className="text-muted">{r.squadName ?? '—'}</span></Td>
                   <Td>
                     {r.hasScorePin ? (
                       <span className="inline-flex items-center gap-1 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600"><Check className="h-3 w-3" /> PIN set</span>

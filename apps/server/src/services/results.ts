@@ -2,8 +2,9 @@ import type { Db } from '../db/client.js';
 import { uuid, notFound } from './utils.js';
 import { listStages, getStage } from './stages.js';
 import { listScores, paramsForMatch, type ScoreWithCompetitor } from './scores.js';
-import type { Match } from '@blinkscore/core';
+import type { Discipline, Match } from '@blinkscore/core';
 import {
+  disciplineName,
   groupByKey,
   rankCompetitors,
   rankStage,
@@ -148,6 +149,9 @@ interface StandingsCompetitor {
   registrationId: string;
   divisionId: string | null;
   categoryId: string | null;
+  classificationId: string | null;
+  /** Which of the match's disciplines this competitor is entered in. */
+  discipline: Discipline | null;
   competitorStatus: string;
   stagePoints: Record<string, number>;
   matchTotal: number;
@@ -165,6 +169,12 @@ export interface StandingsRow extends RankedRow {
   declaredPowerFactor: string;
   divisionName: string | null;
   categoryName: string | null;
+  classificationId: string | null;
+  classificationName: string | null;
+  /** Discipline code (HANDGUN, PCC, …) the competitor is entered in. */
+  discipline: string | null;
+  /** Human label for {@link discipline}. */
+  disciplineName: string | null;
   /** False while the competitor has no computed stage results yet. */
   hasScores: boolean;
 }
@@ -174,6 +184,9 @@ export interface MatchStandings {
   overall: StandingsRow[];
   divisions: { divisionId: string | null; divisionName: string | null; rows: StandingsRow[] }[];
   categories: { categoryId: string | null; categoryName: string | null; rows: StandingsRow[] }[];
+  classifications: { classificationId: string | null; classificationName: string | null; rows: StandingsRow[] }[];
+  /** Per-discipline partitions; each discipline is ranked independently. */
+  disciplines: { discipline: string | null; disciplineName: string | null; rows: StandingsRow[] }[];
 }
 
 /**
@@ -184,7 +197,7 @@ export function computeMatchStandings(db: Db, match: Match, opts: { persist?: bo
   recomputeStageResultsForMatch(db, match);
   const regs = db
     .prepare(
-      `SELECT r.id AS registration_id, r.division_id, r.category_id, r.status, r.match_number, r.declared_power_factor,
+      `SELECT r.id AS registration_id, r.division_id, r.category_id, r.classification_id, r.discipline, r.status, r.match_number, r.declared_power_factor,
               sh.first_name || ' ' || sh.last_name AS shooter_name
        FROM match_registrations r
        JOIN shooters sh ON sh.id = r.shooter_id
@@ -218,6 +231,8 @@ export function computeMatchStandings(db: Db, match: Match, opts: { persist?: bo
       registrationId,
       divisionId: (r.division_id as string) ?? null,
       categoryId: (r.category_id as string) ?? null,
+      classificationId: (r.classification_id as string) ?? null,
+      discipline: (r.discipline as Discipline) ?? null,
       competitorStatus: status,
       stagePoints,
       matchTotal: computeMatchTotal(stagePoints, precision),
@@ -270,6 +285,8 @@ export function computeMatchStandings(db: Db, match: Match, opts: { persist?: bo
         registrationId: row.registrationId,
         divisionId: row.divisionId,
         categoryId: row.categoryId,
+        classificationId: null,
+        discipline: null,
         competitorStatus: row.competitorStatus,
         stagePoints: row.stagePoints,
         matchTotal: row.matchTotal,
@@ -285,7 +302,11 @@ export function computeMatchStandings(db: Db, match: Match, opts: { persist?: bo
       const categoryName = c.categoryId
         ? ((db.prepare('SELECT name FROM categories WHERE id = ?').get(c.categoryId) as { name: string } | undefined)?.name ?? null)
         : null;
-      return { ...row, shooterName: c.shooterName, matchNumber: c.matchNumber, declaredPowerFactor: c.declaredPowerFactor, divisionName, categoryName, hasScores: c.hasScores };
+      const classificationName = c.classificationId
+        ? ((db.prepare('SELECT name FROM classifications WHERE id = ?').get(c.classificationId) as { name: string } | undefined)?.name ?? null)
+        : null;
+      const discName = c.discipline ? disciplineName(c.discipline) : null;
+      return { ...row, shooterName: c.shooterName, matchNumber: c.matchNumber, declaredPowerFactor: c.declaredPowerFactor, divisionName, categoryName, classificationId: c.classificationId, classificationName, discipline: c.discipline, disciplineName: discName, hasScores: c.hasScores };
     });
 
   const overall = enrich(ordered(competitors));
@@ -307,6 +328,24 @@ export function computeMatchStandings(db: Db, match: Match, opts: { persist?: bo
       : 'Unclassified';
     return { categoryId, categoryName: catName, rows: enrich(ordered(g.rows)) };
   });
+
+  const classificationGroups = groupByKey(competitors, (c) => c.classificationId);
+  const classifications = classificationGroups.map((g) => {
+    const classificationId = g.key;
+    const clsName = classificationId
+      ? ((db.prepare('SELECT name FROM classifications WHERE id = ?').get(classificationId) as { name: string } | undefined)?.name ?? 'Unknown')
+      : 'Unclassified';
+    return { classificationId, classificationName: clsName, rows: enrich(ordered(g.rows)) };
+  });
+
+  // Discipline is the outermost partition: each discipline is ranked on its own,
+  // exactly as awards are handed out at a multi-discipline match.
+  const disciplineGroups = groupByKey(competitors, (c) => c.discipline);
+  const disciplines = disciplineGroups.map((g) => ({
+    discipline: g.key,
+    disciplineName: g.key ? disciplineName(g.key as Discipline) : 'Unassigned',
+    rows: enrich(ordered(g.rows)),
+  }));
 
   const computedAt = new Date().toISOString();
 
@@ -332,7 +371,7 @@ export function computeMatchStandings(db: Db, match: Match, opts: { persist?: bo
     }
   }
 
-  return { computedAt, overall, divisions, categories };
+  return { computedAt, overall, divisions, categories, classifications, disciplines };
 }
 
 export function getStageResults(db: Db, match: Match, stageId: string): Record<string, unknown> {
@@ -387,14 +426,18 @@ export function listStageSummaries(db: Db, match: Match): Record<string, unknown
     const rows = db
       .prepare(
         timeScoring
-          ? `SELECT sr.registration_id, sr.stage_points, sr.hit_factor, sr.final_time_seconds, sh.first_name || ' ' || sh.last_name AS name
+          ? `SELECT sr.registration_id, sr.stage_points, sr.hit_factor, sr.final_time_seconds,
+                    sh.first_name || ' ' || sh.last_name AS name, r.discipline AS discipline
              FROM stage_results sr
-             JOIN shooters sh ON sh.id = (SELECT shooter_id FROM match_registrations WHERE id = sr.registration_id)
+             JOIN match_registrations r ON r.id = sr.registration_id
+             JOIN shooters sh ON sh.id = r.shooter_id
              WHERE sr.stage_id = ? AND sr.final_time_seconds IS NOT NULL
              ORDER BY sr.final_time_seconds ASC LIMIT 50`
-          : `SELECT sr.registration_id, sr.stage_points, sr.hit_factor, sr.final_time_seconds, sh.first_name || ' ' || sh.last_name AS name
+          : `SELECT sr.registration_id, sr.stage_points, sr.hit_factor, sr.final_time_seconds,
+                    sh.first_name || ' ' || sh.last_name AS name, r.discipline AS discipline
              FROM stage_results sr
-             JOIN shooters sh ON sh.id = (SELECT shooter_id FROM match_registrations WHERE id = sr.registration_id)
+             JOIN match_registrations r ON r.id = sr.registration_id
+             JOIN shooters sh ON sh.id = r.shooter_id
              WHERE sr.stage_id = ? AND sr.hit_factor IS NOT NULL
              ORDER BY sr.stage_points DESC LIMIT 50`,
       )
@@ -419,6 +462,7 @@ export function listStageSummaries(db: Db, match: Match): Record<string, unknown
       divisionWinnerHf: !timeScoring && winner ? Number(winner.hit_factor) : null,
       divisionWinnerFinalTime: timeScoring && winner ? Number(winner.final_time_seconds) : null,
       divisionWinnerName: winner ? String(winner.name) : null,
+      divisionWinnerDiscipline: winner && winner.discipline ? disciplineName(winner.discipline as Discipline) : null,
       completed: scoredCount > 0,
     };
   });
@@ -439,6 +483,16 @@ export function getStoredMatchResults(db: Db, matchId: string): Record<string, u
 export function getCategoryStandings(db: Db, match: Match, categoryId: string): StandingsRow[] {
   const standings = computeMatchStandings(db, match);
   return standings.categories.find((c) => c.categoryId === categoryId)?.rows ?? [];
+}
+
+export function getClassificationStandings(db: Db, match: Match, classificationId: string): StandingsRow[] {
+  const standings = computeMatchStandings(db, match);
+  return standings.classifications.find((c) => c.classificationId === classificationId)?.rows ?? [];
+}
+
+export function getDisciplineStandings(db: Db, match: Match, discipline: string): StandingsRow[] {
+  const standings = computeMatchStandings(db, match);
+  return standings.disciplines.find((d) => d.discipline === discipline)?.rows ?? [];
 }
 
 export function getDivisionStandings(db: Db, match: Match, divisionId: string): StandingsRow[] {

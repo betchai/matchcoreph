@@ -5,12 +5,14 @@ import {
   DISCIPLINE_DEFINITIONS,
   DIVISION_DEFAULTS,
   CATEGORY_DEFAULTS,
+  CLASSIFICATION_DEFAULTS,
   RULESET_DEFAULTS,
   RULE_PARAMETER_DEFS,
   type Discipline,
   type Ruleset,
   type Division,
   type Category,
+  type Classification,
 } from '@blinkscore/core';
 
 export function mapRuleset(row: Record<string, unknown>): Ruleset {
@@ -60,6 +62,18 @@ export function mapCategory(row: Record<string, unknown>): Category {
   };
 }
 
+export function mapClassification(row: Record<string, unknown>): Classification {
+  return {
+    id: String(row.id),
+    code: String(row.code),
+    name: String(row.name),
+    discipline: (row.discipline as Discipline) ?? null,
+    rulesetId: String(row.ruleset_id),
+    description: (row.description as string) ?? null,
+    active: Number(row.active) === 1,
+  };
+}
+
 export function getRuleset(db: Db, rulesetId: string): Ruleset {
   const row = db.prepare('SELECT * FROM rulesets WHERE id = ?').get(rulesetId) as Record<string, unknown> | undefined;
   if (!row) throw notFound('Ruleset not found.');
@@ -88,6 +102,7 @@ export function rulesetView(db: Db, rulesetId: string): Record<string, unknown> 
     parameters: rulesetParams(db, rulesetId),
     divisions: listDivisions(db, rulesetId),
     categories: listCategories(db, rulesetId),
+    classifications: listClassifications(db, rulesetId),
   };
 }
 
@@ -163,6 +178,7 @@ export function createRuleset(
   if (input.seedDivisionsAndCategories !== false) {
     seedDivisionsForRuleset(db, id, input.discipline, actor);
     seedCategoriesForRuleset(db, id, input.discipline, actor);
+    seedClassificationsForRuleset(db, id, input.discipline, actor);
   }
 
   audit(db, {
@@ -237,6 +253,28 @@ export function seedCategoriesForRuleset(
   return created;
 }
 
+export function seedClassificationsForRuleset(
+  db: Db,
+  rulesetId: string,
+  discipline: Discipline,
+  actor?: { userId: string | null; username: string | null },
+): Classification[] {
+  const now = new Date().toISOString();
+  const insert = db.prepare(
+    'INSERT INTO classifications (id, code, name, discipline, ruleset_id, description, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)',
+  );
+  const created: Classification[] = [];
+  for (const c of CLASSIFICATION_DEFAULTS) {
+    const existing = db.prepare('SELECT id FROM classifications WHERE code = ? AND ruleset_id = ?').get(c.code, rulesetId);
+    if (existing) continue;
+    const id = uuid();
+    insert.run(id, c.code, c.name, discipline, rulesetId, c.description, now, now);
+    created.push(mapClassification(db.prepare('SELECT * FROM classifications WHERE id = ?').get(id) as Record<string, unknown>));
+  }
+  void actor;
+  return created;
+}
+
 export function duplicateRuleset(
   db: Db,
   sourceId: string,
@@ -289,6 +327,11 @@ export function duplicateRuleset(
   for (const c of listCategories(db, sourceId)) {
     db.prepare(
       'INSERT INTO categories (id, code, name, discipline, ruleset_id, description, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)',
+    ).run(uuid(), c.code, c.name, c.discipline, id, c.description, now, now);
+  }
+  for (const c of listClassifications(db, sourceId)) {
+    db.prepare(
+      'INSERT INTO classifications (id, code, name, discipline, ruleset_id, description, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)',
     ).run(uuid(), c.code, c.name, c.discipline, id, c.description, now, now);
   }
   audit(db, {
@@ -369,6 +412,19 @@ export function categoryById(db: Db, categoryId: string): Category {
   const row = db.prepare('SELECT * FROM categories WHERE id = ?').get(categoryId) as Record<string, unknown> | undefined;
   if (!row) throw notFound('Category not found.');
   return mapCategory(row);
+}
+
+export function listClassifications(db: Db, rulesetId: string, activeOnly = false): Classification[] {
+  const rows = activeOnly
+    ? db.prepare('SELECT * FROM classifications WHERE ruleset_id = ? AND active = 1 ORDER BY name').all(rulesetId)
+    : db.prepare('SELECT * FROM classifications WHERE ruleset_id = ? ORDER BY name').all(rulesetId);
+  return (rows as Record<string, unknown>[]).map(mapClassification);
+}
+
+export function classificationById(db: Db, classificationId: string): Classification {
+  const row = db.prepare('SELECT * FROM classifications WHERE id = ?').get(classificationId) as Record<string, unknown> | undefined;
+  if (!row) throw notFound('Classification not found.');
+  return mapClassification(row);
 }
 
 export function availableDisciplines(db: Db): string[] {

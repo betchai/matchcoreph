@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { useParams } from 'react-router-dom';
 import { BarChart3, Maximize2, RefreshCw, Target, Trophy, Users, X } from 'lucide-react';
 import { api } from '../lib/api.js';
-import { Badge, Card, Empty, ErrorBanner, PageHeader, Progress, Spinner, StatCard, Table, Td, Th } from '../components/ui.js';
+import { Badge, Card, Empty, ErrorBanner, PageHeader, Progress, Select, Spinner, StatCard, Table, Td, Th } from '../components/ui.js';
 
 type StandingsRow = {
   registrationId: string;
@@ -13,6 +13,10 @@ type StandingsRow = {
   declaredPowerFactor: string;
   divisionName: string | null;
   categoryName: string | null;
+  classificationName: string | null;
+  classificationId: string | null;
+  discipline: string | null;
+  disciplineName: string | null;
   matchTotal: number;
   competitorStatus: string;
   hasScores: boolean;
@@ -23,6 +27,8 @@ type MatchStandings = {
   computedAt: string;
   overall: StandingsRow[];
   divisions: { divisionId: string | null; divisionName: string | null; rows: StandingsRow[] }[];
+  classifications: { classificationId: string | null; classificationName: string | null; rows: StandingsRow[] }[];
+  disciplines: { discipline: string | null; disciplineName: string | null; rows: StandingsRow[] }[];
 };
 
 type StageSummary = {
@@ -57,6 +63,10 @@ type RegistrationRow = {
   paid: boolean;
   divisionName: string | null;
   categoryName: string | null;
+  classificationName: string | null;
+  classificationId: string | null;
+  discipline: string | null;
+  disciplineName: string | null;
   declaredPowerFactor: string;
   squadName: string | null;
 };
@@ -153,6 +163,8 @@ export default function InsightsPage() {
   const [popup, setPopup] = useState<'distribution' | 'discipline' | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [classFilter, setClassFilter] = useState('all');
+  const [disciplineFilter, setDisciplineFilter] = useState('all');
 
   const load = useCallback(
     async (quiet = false) => {
@@ -186,7 +198,15 @@ export default function InsightsPage() {
   const insights = useMemo(() => {
     if (!standings || !stageSummaries || !registrations) return null;
 
-    const scored = standings.overall.filter((r) => r.hasScores).map((r) => ({ ...r, points: Object.values(r.stagePoints ?? {}).filter(finite) }));
+    // Scope every metric to the selected shooting-experience class and discipline.
+    const inClass = (id: string | null) =>
+      classFilter === 'all' || (classFilter === '__NONE__' ? id === null : id === classFilter);
+    const inDiscipline = (code: string | null) =>
+      disciplineFilter === 'all' || (disciplineFilter === '__NONE__' ? code === null : code === disciplineFilter);
+    const allRows = standings.overall.filter((r) => inClass(r.classificationId) && inDiscipline(r.discipline));
+    const regs = registrations.filter((r) => inClass(r.classificationId) && inDiscipline(r.discipline));
+
+    const scored = allRows.filter((r) => r.hasScores).map((r) => ({ ...r, points: Object.values(r.stagePoints ?? {}).filter(finite) }));
     const totals = scored.map((r) => r.matchTotal).filter(finite);
     const champion = scored.reduce<StandingsRow | null>((best, r) => (best === null || r.matchTotal > best.matchTotal ? r : best), null);
 
@@ -258,11 +278,11 @@ export default function InsightsPage() {
     const podium = scored.sort((a, b) => b.matchTotal - a.matchTotal).slice(0, 5);
 
     const divisionStats = new Map<string, { count: number; scored: number; totals: number[]; withScoresNames: string[] }>();
-    for (const r of registrations) {
+    for (const r of regs) {
       const key = r.divisionName ?? '—';
       const e = divisionStats.get(key) ?? { count: 0, scored: 0, totals: [] as number[], withScoresNames: [] as string[] };
       e.count += 1;
-      const inScored = standings.overall.find((s) => s.registrationId === r.id);
+      const inScored = allRows.find((s) => s.registrationId === r.id);
       if (inScored && inScored.hasScores) {
         e.scored += 1;
         e.totals.push(inScored.matchTotal);
@@ -275,19 +295,27 @@ export default function InsightsPage() {
       scored: e.scored,
       avgTotal: e.totals.length ? mean(e.totals) : null,
       champion: e.totals.length ? Math.max(...e.totals) : null,
-      championName: e.totals.length ? (standings.overall.find((s) => s.hasScores && s.divisionName === name && s.matchTotal === Math.max(...e.totals))?.shooterName ?? null) : null,
+      championName: e.totals.length ? (allRows.find((s) => s.hasScores && s.divisionName === name && s.matchTotal === Math.max(...e.totals))?.shooterName ?? null) : null,
     })).sort((a, b) => b.count - a.count);
 
     const categoryStats = new Map<string, number>();
-    for (const r of registrations) categoryStats.set(r.categoryName ?? '—', (categoryStats.get(r.categoryName ?? '—') ?? 0) + 1);
+    for (const r of regs) categoryStats.set(r.categoryName ?? '—', (categoryStats.get(r.categoryName ?? '—') ?? 0) + 1);
     const categories = [...categoryStats.entries()].sort((a, b) => b[1] - a[1]);
 
-    const pfStats = new Map<string, number>();
-    for (const r of registrations) pfStats.set(r.declaredPowerFactor ?? '—', (pfStats.get(r.declaredPowerFactor ?? '—') ?? 0) + 1);
+    const classStats = new Map<string, number>();
+    for (const r of regs) classStats.set(r.classificationName ?? '—', (classStats.get(r.classificationName ?? '—') ?? 0) + 1);
+    const classes = [...classStats.entries()].sort((a, b) => b[1] - a[1]);
 
-    const paidCount = registrations.filter((r) => r.paid).length;
-    const activeCount = registrations.filter((r) => !['REGISTERED', 'WAITLIST'].includes(r.status)).length;
-    const dnfCount = registrations.filter((r) => r.status === 'COMPLETED' && !scored.some((s) => s.registrationId === r.id)).length;
+    const disciplineStats = new Map<string, number>();
+    for (const r of regs) disciplineStats.set(r.disciplineName ?? r.discipline ?? '—', (disciplineStats.get(r.disciplineName ?? r.discipline ?? '—') ?? 0) + 1);
+    const disciplines = [...disciplineStats.entries()].sort((a, b) => b[1] - a[1]);
+
+    const pfStats = new Map<string, number>();
+    for (const r of regs) pfStats.set(r.declaredPowerFactor ?? '—', (pfStats.get(r.declaredPowerFactor ?? '—') ?? 0) + 1);
+
+    const paidCount = regs.filter((r) => r.paid).length;
+    const activeCount = regs.filter((r) => !['REGISTERED', 'WAITLIST'].includes(r.status)).length;
+    const dnfCount = regs.filter((r) => r.status === 'COMPLETED' && !scored.some((s) => s.registrationId === r.id)).length;
 
     return {
       scored,
@@ -307,12 +335,14 @@ export default function InsightsPage() {
       podium,
       divisions,
       categories,
+      classes,
+      disciplines,
       pfStats,
       paidCount,
       activeCount,
       dnfCount,
     };
-  }, [standings, stageSummaries, registrations, scores]);
+  }, [standings, stageSummaries, registrations, scores, classFilter, disciplineFilter]);
 
   if (!standings || !stageSummaries || !registrations) return error ? <ErrorBanner message={error} /> : <Spinner />;
 
@@ -326,9 +356,37 @@ export default function InsightsPage() {
         title={match?.name ? `${match.name} · Insights` : 'Insights'}
         subtitle={`${match?.status ?? ''}${standings.computedAt ? ` · computed ${new Date(standings.computedAt).toLocaleString()}` : ''} · derived from match results`}
         actions={
-          <button type="button" onClick={() => void load()} disabled={loading} className="inline-flex items-center gap-1.5 text-sm font-medium text-brand transition hover:text-gold">
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
-          </button>
+          <div className="flex items-center gap-3">
+            {standings.disciplines.length > 1 ? (
+              <label className="flex items-center gap-2 text-xs text-muted">
+                Discipline
+                <Select value={disciplineFilter} onChange={(e) => setDisciplineFilter(e.target.value)} className="w-auto px-2 py-1.5 text-xs">
+                  <option value="all">All disciplines</option>
+                  {standings.disciplines.map((g) => (
+                    <option key={g.discipline ?? '__NONE__'} value={g.discipline ?? '__NONE__'}>
+                      {g.disciplineName ?? 'Unassigned'}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            ) : null}
+            {standings.classifications.length > 0 ? (
+              <label className="flex items-center gap-2 text-xs text-muted">
+                Class
+                <Select value={classFilter} onChange={(e) => setClassFilter(e.target.value)} className="w-auto px-2 py-1.5 text-xs">
+                  <option value="all">All classes</option>
+                  {standings.classifications.map((g) => (
+                    <option key={g.classificationId ?? '__NONE__'} value={g.classificationId ?? '__NONE__'}>
+                      {g.classificationName ?? 'Unclassified'}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            ) : null}
+            <button type="button" onClick={() => void load()} disabled={loading} className="inline-flex items-center gap-1.5 text-sm font-medium text-brand transition hover:text-gold">
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
+            </button>
+          </div>
         }
       />
 
@@ -390,7 +448,7 @@ export default function InsightsPage() {
 
         <Card className="relative cursor-pointer border-amber/40 bg-amber/[0.04] p-5 transition hover:border-amber/70 hover:bg-amber/[0.08]" onClick={() => setPopup('discipline')}>
           <span className="absolute right-4 top-4 rounded bg-amber/15 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber">Key insight</span>
-          <h3 className="flex items-center gap-2 text-sm font-bold text-ink"><Target className="h-4 w-4 text-brand" /> Shooting discipline</h3>
+          <h3 className="flex items-center gap-2 text-sm font-bold text-ink"><Target className="h-4 w-4 text-brand" /> Accuracy &amp; penalties</h3>
           <p className="mt-1 text-xs text-muted">
             Misses, no-shoot hits and procedural penalties in confirmed scores — lower is cleaner. Most penalties first.
           </p>
@@ -399,7 +457,7 @@ export default function InsightsPage() {
               <DisciplineRows rows={insights.discipline.slice(0, 15)} />
             </div>
           ) : (
-            <Empty>No confirmed scores yet to analyze shooting discipline.</Empty>
+            <Empty>No confirmed scores yet to analyze penalties.</Empty>
           )}
           {insights && insights.discipline.length > 0 ? (
             <p className="mt-4 flex items-center gap-1.5 border-t border-line pt-3 text-[11px] font-semibold text-brand"><Maximize2 className="h-3.5 w-3.5" /> Click to expand</p>
@@ -495,7 +553,15 @@ export default function InsightsPage() {
 
         <Card className="p-5">
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink"><Users className="h-4 w-4 text-brand" /> Field composition</h3>
-          <div className="mt-4 grid gap-6 sm:grid-cols-3">
+          <div className="mt-4 grid gap-6 sm:grid-cols-2 lg:grid-cols-5">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-muted">Disciplines</p>
+              <ul className="mt-2 space-y-2">
+                {insights && insights.disciplines.map(([name, count]) => (
+                  <li key={name} className="flex justify-between text-sm text-ink"><span>{name}</span><span>{count}</span></li>
+                ))}
+              </ul>
+            </div>
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-muted">Divisions</p>
               <ul className="mt-2 space-y-2">
@@ -513,6 +579,14 @@ export default function InsightsPage() {
               <p className="text-xs font-bold uppercase tracking-wider text-muted">Categories</p>
               <ul className="mt-2 space-y-2">
                 {insights && insights.categories.map(([name, count]) => (
+                  <li key={name} className="flex justify-between text-sm text-ink"><span>{name}</span><span>{count}</span></li>
+                ))}
+              </ul>
+            </div>
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-muted">Classes</p>
+              <ul className="mt-2 space-y-2">
+                {insights && insights.classes.map(([name, count]) => (
                   <li key={name} className="flex justify-between text-sm text-ink"><span>{name}</span><span>{count}</span></li>
                 ))}
               </ul>
@@ -552,7 +626,7 @@ export default function InsightsPage() {
       ) : null}
 
       {popup === 'discipline' && insights ? (
-        <InsightsPopup title={<><Target className="h-5 w-5 text-brand" /> Shooting discipline ({insights.discipline.length})</>} onClose={() => setPopup(null)}>
+        <InsightsPopup title={<><Target className="h-5 w-5 text-brand" /> Accuracy &amp; penalties ({insights.discipline.length})</>} onClose={() => setPopup(null)}>
           <p className="mb-4 text-xs text-muted">
             Misses, no-shoot hits, procedurals and other penalties per shooter across all confirmed stage scores — sorted by total penalty points lost.
           </p>

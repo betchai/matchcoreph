@@ -27,6 +27,9 @@ type StandingsRow = {
   declaredPowerFactor: string;
   divisionName: string | null;
   categoryName: string | null;
+  classificationName: string | null;
+  discipline: string | null;
+  disciplineName: string | null;
   matchTotal: number;
   competitorStatus: string;
   hasScores: boolean;
@@ -37,6 +40,8 @@ type MatchStandings = {
   overall: StandingsRow[];
   divisions: { divisionId: string | null; divisionName: string | null; rows: StandingsRow[] }[];
   categories: { categoryId: string | null; categoryName: string | null; rows: StandingsRow[] }[];
+  classifications: { classificationId: string | null; classificationName: string | null; rows: StandingsRow[] }[];
+  disciplines: { discipline: string | null; disciplineName: string | null; rows: StandingsRow[] }[];
 };
 
 type StageSummary = {
@@ -66,6 +71,7 @@ export default function ControlPage() {
   const [standings, setStandings] = useState<MatchStandings | null>(null);
   const [stageSummaries, setStageSummaries] = useState<StageSummary[] | null>(null);
   const [group, setGroup] = useState<'overall' | string>('overall');
+  const [discipline, setDiscipline] = useState<'overall' | string>('overall');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -93,9 +99,11 @@ export default function ControlPage() {
 
   if (!stats || !standings) return error ? <ErrorBanner message={error} /> : <Spinner />;
 
-  const rows = group === 'overall'
-    ? standings.overall
-    : standings.divisions.find((d) => (d.divisionId ?? '__NONE__') === group)?.rows ?? [];
+  const rows = discipline !== 'overall'
+    ? standings.disciplines.find((d) => (d.discipline ?? '__NONE__') === discipline)?.rows ?? []
+    : group === 'overall'
+      ? standings.overall
+      : standings.divisions.find((d) => (d.divisionId ?? '__NONE__') === group)?.rows ?? [];
 
   return (
     <div className="space-y-5">
@@ -153,12 +161,22 @@ export default function ControlPage() {
         <Card className="p-0">
           <div className="flex items-center justify-between gap-3 border-b border-line p-5">
             <h3 className="text-sm font-bold text-ink">Standings</h3>
-            <Select value={group} onChange={(e) => setGroup(e.target.value)} className="w-auto px-2 py-1.5 text-xs">
-              <option value="overall">Overall</option>
-              {standings.divisions.map((d) => (
-                <option key={d.divisionId ?? '__'} value={d.divisionId ?? '__NONE__'}>{d.divisionName ?? 'Overall'} division</option>
-              ))}
-            </Select>
+            <div className="flex items-center gap-2">
+              {standings.disciplines.length > 1 ? (
+                <Select value={discipline} onChange={(e) => { setDiscipline(e.target.value); setGroup('overall'); }} className="w-auto px-2 py-1.5 text-xs">
+                  <option value="overall">All disciplines</option>
+                  {standings.disciplines.map((d) => (
+                    <option key={d.discipline ?? '__'} value={d.discipline ?? '__NONE__'}>{d.disciplineName ?? 'Unassigned'}</option>
+                  ))}
+                </Select>
+              ) : null}
+              <Select value={group} onChange={(e) => setGroup(e.target.value)} className="w-auto px-2 py-1.5 text-xs" disabled={discipline !== 'overall'}>
+                <option value="overall">Overall</option>
+                {standings.divisions.map((d) => (
+                  <option key={d.divisionId ?? '__'} value={d.divisionId ?? '__NONE__'}>{d.divisionName ?? 'Overall'} division</option>
+                ))}
+              </Select>
+            </div>
           </div>
           {rows.length === 0 ? (
             <Empty>No standings yet.</Empty>
@@ -169,20 +187,24 @@ export default function ControlPage() {
                   <tr>
                     <Th>#</Th>
                     <Th>Competitor</Th>
+                    <Th>Discipline</Th>
                     <Th>Division</Th>
+                    <Th>Class</Th>
                     <Th>PF</Th>
                     <Th right>Total</Th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.slice(0, 60).map((r) => (
-                    <tr key={`${group}-${r.registrationId}`}>
+                    <tr key={`${discipline}-${group}-${r.registrationId}`}>
                       <Td mono>
                         {r.rankDisplay}
                         {r.tie ? <span className="ml-1 rounded bg-[#59451a] px-1 text-[10px] font-bold text-[#f2d27c]">TIE</span> : null}
                       </Td>
                       <Td className="font-semibold">{r.shooterName}</Td>
+                      <Td className="text-muted">{r.disciplineName ?? '—'}</Td>
                       <Td className="text-muted">{r.divisionName ?? '—'}</Td>
+                      <Td className="text-muted">{r.classificationName ?? '—'}</Td>
                       <Td className="text-muted">{r.declaredPowerFactor}</Td>
                       <Td right mono className={r.hasScores ? 'font-semibold text-ink' : 'text-muted'}>{r.hasScores ? r.matchTotal.toFixed(3) : '–'}</Td>
                     </tr>

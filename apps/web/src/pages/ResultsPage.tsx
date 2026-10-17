@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { ChevronDown, ChevronUp, Pause, Play, Radio, RefreshCw, Trophy } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Pause, Play, Radio, RefreshCw, Trophy } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { Badge, Button, Card, Empty, ErrorBanner, PageHeader, Progress, Select, Spinner, Table, Td, Th } from '../components/ui.js';
 
@@ -16,6 +16,9 @@ type StandingsRow = {
   declaredPowerFactor: string;
   divisionName: string | null;
   categoryName: string | null;
+  classificationName: string | null;
+  discipline: string | null;
+  disciplineName: string | null;
   matchTotal: number;
   competitorStatus: string;
   hasScores: boolean;
@@ -26,6 +29,8 @@ type MatchStandings = {
   overall: StandingsRow[];
   divisions: { divisionId: string | null; divisionName: string | null; rows: StandingsRow[] }[];
   categories: { categoryId: string | null; categoryName: string | null; rows: StandingsRow[] }[];
+  classifications: { classificationId: string | null; classificationName: string | null; rows: StandingsRow[] }[];
+  disciplines: { discipline: string | null; disciplineName: string | null; rows: StandingsRow[] }[];
 };
 
 type StageSummary = {
@@ -38,6 +43,7 @@ type StageSummary = {
   divisionWinnerHf: number | null;
   divisionWinnerFinalTime: number | null;
   divisionWinnerName: string | null;
+  divisionWinnerDiscipline: string | null;
   completed: boolean;
 };
 
@@ -85,10 +91,13 @@ export default function ResultsPage() {
   const [matchStatus, setMatchStatus] = useState('');
   const [group, setGroup] = useState<'overall' | string>('overall');
   const [category, setCategory] = useState<'overall' | string>('overall');
+  const [classification, setClassification] = useState<'overall' | string>('overall');
+  const [discipline, setDiscipline] = useState<'overall' | string>('overall');
   const [live, setLive] = useState(true);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const metaDone = useRef(false);
 
   const load = useCallback(
@@ -124,9 +133,13 @@ export default function ResultsPage() {
     if (!standings) return;
     const hasCategory = standings.categories.some((c) => (c.categoryId ?? '__NONE__') === category);
     const hasDivision = standings.divisions.some((d) => (d.divisionId ?? '__NONE__') === group);
+    const hasClassification = standings.classifications.some((c) => (c.classificationId ?? '__NONE__') === classification);
+    const hasDiscipline = standings.disciplines.some((d) => (d.discipline ?? '__NONE__') === discipline);
     if (category !== 'overall' && !hasCategory) setCategory('overall');
+    if (classification !== 'overall' && !hasClassification) setClassification('overall');
+    if (discipline !== 'overall' && !hasDiscipline) setDiscipline('overall');
     if (group !== 'overall' && !hasDivision) setGroup('overall');
-  }, [standings, category, group]);
+  }, [standings, category, group, classification, discipline]);
 
   useEffect(() => {
     void load(true);
@@ -152,14 +165,49 @@ export default function ResultsPage() {
     }
   }
 
+  async function exportCsv() {
+    setError('');
+    setExporting(true);
+    try {
+      // Export exactly what the current tab/filter shows.
+      const params = new URLSearchParams();
+      if (discipline !== 'overall') params.set('discipline', discipline);
+      if (classification !== 'overall') params.set('classificationId', classification);
+      else if (category !== 'overall') params.set('categoryId', category);
+      else if (group !== 'overall') params.set('divisionId', group);
+      const qs = params.toString();
+      const res = await fetch(`/api/orgs/${orgId}/matches/${matchId}/reports/results.csv${qs ? `?${qs}` : ''}`);
+      if (!res.ok) throw new Error('Could not export results.');
+      const blob = await res.blob();
+      const disposition = res.headers.get('Content-Disposition') ?? '';
+      const file = disposition.match(/filename="([^"]+)"/)?.[1] ?? `${matchName || 'match'}-results.csv`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = file;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not export results');
+    } finally {
+      setExporting(false);
+    }
+  }
+
   if (!standings || !stageSummaries) return error ? <ErrorBanner message={error} /> : <Spinner />;
 
   const rows =
-    category !== 'overall'
-      ? standings.categories.find((c) => (c.categoryId ?? '__NONE__') === category)?.rows ?? []
-      : group === 'overall'
-        ? standings.overall
-        : standings.divisions.find((d) => (d.divisionId ?? '__NONE__') === group)?.rows ?? [];
+    discipline !== 'overall'
+      ? standings.disciplines.find((d) => (d.discipline ?? '__NONE__') === discipline)?.rows ?? []
+      : classification !== 'overall'
+        ? standings.classifications.find((c) => (c.classificationId ?? '__NONE__') === classification)?.rows ?? []
+        : category !== 'overall'
+          ? standings.categories.find((c) => (c.categoryId ?? '__NONE__') === category)?.rows ?? []
+          : group === 'overall'
+            ? standings.overall
+            : standings.divisions.find((d) => (d.divisionId ?? '__NONE__') === group)?.rows ?? [];
 
   const scoredCount = stageSummaries.reduce((sum, s) => sum + s.scoredCount, 0);
   const stagesWithScores = stageSummaries.filter((s) => s.scoredCount > 0).length;
@@ -185,6 +233,18 @@ export default function ResultsPage() {
             <Button kind="secondary" onClick={() => load()} disabled={loading}>
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
             </Button>
+            <Button kind="secondary" onClick={() => void exportCsv()} disabled={exporting}>
+              <Download className="h-4 w-4" />
+              {discipline !== 'overall'
+                ? 'Export discipline CSV'
+                : classification !== 'overall'
+                  ? 'Export class CSV'
+                  : category !== 'overall'
+                    ? 'Export category CSV'
+                    : group !== 'overall'
+                      ? 'Export division CSV'
+                      : 'Export CSV'}
+            </Button>
           </>
         }
       />
@@ -201,6 +261,62 @@ export default function ResultsPage() {
               </span>
             </h3>
             <div className="flex flex-wrap items-center gap-2">
+              {standings.disciplines.length > 1 ? (
+                <div className="flex flex-wrap items-center gap-1 rounded-lg border border-line bg-navy-2 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setDiscipline('overall')}
+                    className={`rounded-md px-2.5 py-1 text-xs font-bold transition ${discipline === 'overall' ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'}`}
+                  >
+                    All disciplines
+                  </button>
+                  {standings.disciplines.map((d) => {
+                    const val = d.discipline ?? '__NONE__';
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => {
+                          setDiscipline(val);
+                          setClassification('overall');
+                          setCategory('overall');
+                          setGroup('overall');
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-xs font-bold transition ${discipline === val ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'}`}
+                      >
+                        {d.disciplineName ?? 'Unassigned'}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+              {standings.classifications.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1 rounded-lg border border-line bg-navy-2 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setClassification('overall')}
+                    className={`rounded-md px-2.5 py-1 text-xs font-bold transition ${classification === 'overall' ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'}`}
+                  >
+                    All classes
+                  </button>
+                  {standings.classifications.map((c) => {
+                    const val = c.classificationId ?? '__NONE__';
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setClassification(val)}
+                        disabled={discipline !== 'overall'}
+                        className={`rounded-md px-2.5 py-1 text-xs font-bold transition ${
+                          discipline !== 'overall' ? 'cursor-not-allowed text-[#5a5e63]' : classification === val ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'
+                        }`}
+                      >
+                        {c.classificationName ?? 'Unclassified'}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
               {standings.categories.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1 rounded-lg border border-line bg-navy-2 p-1">
                   <button
@@ -208,7 +324,7 @@ export default function ResultsPage() {
                     onClick={() => setCategory('overall')}
                     className={`rounded-md px-2.5 py-1 text-xs font-bold transition ${category === 'overall' ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'}`}
                   >
-                    Overall
+                    All categories
                   </button>
                   {standings.categories.map((c) => {
                     const val = c.categoryId ?? '__NONE__';
@@ -217,7 +333,10 @@ export default function ResultsPage() {
                         key={val}
                         type="button"
                         onClick={() => setCategory(val)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-bold transition ${category === val ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'}`}
+                        disabled={classification !== 'overall' || discipline !== 'overall'}
+                        className={`rounded-md px-2.5 py-1 text-xs font-bold transition ${
+                          classification !== 'overall' || discipline !== 'overall' ? 'cursor-not-allowed text-[#5a5e63]' : category === val ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'
+                        }`}
                       >
                         {c.categoryName ?? 'Overall'}
                       </button>
@@ -225,7 +344,7 @@ export default function ResultsPage() {
                   })}
                 </div>
               ) : null}
-              <Select value={group} onChange={(e) => setGroup(e.target.value)} className="w-auto px-2 py-1.5 text-xs" disabled={category !== 'overall'}>
+              <Select value={group} onChange={(e) => setGroup(e.target.value)} className="w-auto px-2 py-1.5 text-xs" disabled={category !== 'overall' || classification !== 'overall' || discipline !== 'overall'}>
                 <option value="overall">All divisions</option>
                 {standings.divisions.map((d) => (
                   <option key={d.divisionId ?? '__'} value={d.divisionId ?? '__NONE__'}>{d.divisionName ?? 'Overall'} division</option>
@@ -242,15 +361,17 @@ export default function ResultsPage() {
                   <tr>
                     <Th>#</Th>
                     <Th>Competitor</Th>
+                    <Th>Discipline</Th>
                     <Th>Division</Th>
                     <Th>Category</Th>
+                    <Th>Class</Th>
                     <Th>PF</Th>
                     <Th right>Total</Th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((r) => (
-                    <tr key={`${category}-${group}-${r.registrationId}`} className={r.rank <= 3 ? 'bg-brand/5' : undefined}>
+                    <tr key={`${discipline}-${classification}-${category}-${group}-${r.registrationId}`} className={r.rank <= 3 ? 'bg-brand/5' : undefined}>
                       <Td>
                         <span className={`mr-1 inline-flex h-6 w-6 items-center justify-center rounded-md text-xs font-black ${rankChip(r.rank)}`}>{r.rankDisplay}</span>
                         {r.tie ? <span className="rounded bg-[#59451a] px-1 text-[10px] font-bold text-[#f2d27c]">TIE</span> : null}
@@ -259,8 +380,10 @@ export default function ResultsPage() {
                         <span className="font-semibold">{r.shooterName}</span>
                         {r.matchNumber ? <span className="ml-1.5 font-mono text-[10px] text-muted">{r.matchNumber}</span> : null}
                       </Td>
+                      <Td className="text-muted">{r.disciplineName ?? '—'}</Td>
                       <Td className="text-muted">{r.divisionName ?? '—'}</Td>
                       <Td className="text-muted">{r.categoryName ?? '—'}</Td>
+                      <Td className="text-muted">{r.classificationName ?? '—'}</Td>
                       <Td className="text-muted">{r.declaredPowerFactor}</Td>
                       <Td right mono className={r.hasScores ? 'font-semibold text-ink' : 'text-muted'}>{r.hasScores ? r.matchTotal.toFixed(3) : '–'}</Td>
                     </tr>
@@ -296,6 +419,7 @@ export default function ResultsPage() {
                         : s.divisionWinnerHf
                           ? ` · ${Number(s.divisionWinnerHf).toFixed(4)} HF`
                           : ''}
+                      {standings.disciplines.length > 1 && s.divisionWinnerDiscipline ? ` · ${s.divisionWinnerDiscipline}` : ''}
                     </Badge>
                   ) : null}
                 </li>

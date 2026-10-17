@@ -134,6 +134,17 @@ export interface Category {
   active: boolean;
 }
 
+/** "Level of Shooting Experience" rank (Class A/B/C). A dimension distinct from category. */
+export interface Classification {
+  id: string;
+  code: string;
+  name: string;
+  discipline: Discipline | null;
+  rulesetId: string;
+  description: string | null;
+  active: boolean;
+}
+
 export interface Match {
   id: string;
   organizationId: string;
@@ -178,6 +189,12 @@ export interface MatchCategory {
   id: string;
   matchId: string;
   categoryId: string;
+}
+
+export interface MatchClassification {
+  id: string;
+  matchId: string;
+  classificationId: string;
 }
 
 export interface StageTarget {
@@ -238,6 +255,10 @@ export interface MatchRegistration {
   shooterNumber: string;
   divisionId: string | null;
   categoryId: string | null;
+  /** "Level of Shooting Experience" classification chosen for this registration. */
+  classificationId: string | null;
+  /** Which of the match's disciplines this shooter is competing in. */
+  discipline: Discipline | null;
   declaredPowerFactor: PowerFactor;
   squadId: string | null;
   status: CompetitorStatus;

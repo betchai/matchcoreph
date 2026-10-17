@@ -106,6 +106,8 @@ export const matchDisciplinesSchema = z.object({
 export const matchDivisionsCategoriesSchema = z.object({
   divisionIds: z.array(z.string().min(1)).min(1),
   categoryIds: z.array(z.string().min(1)),
+  /** Optional for backward compatibility; when provided the match's classification set is replaced. */
+  classificationIds: z.array(z.string().min(1)).optional(),
 });
 
 export const stageCreateSchema = z.object({
@@ -152,6 +154,8 @@ export const registrationSchema = z.object({
   shooterId: z.string().min(1),
   divisionId: z.string().nullable().optional(),
   categoryId: z.string().nullable().optional(),
+  classificationId: z.string().nullable().optional(),
+  discipline: z.enum(DISCIPLINES).nullable().optional(),
   declaredPowerFactor: z.enum(POWER_FACTORS).default('MINOR'),
   squadId: z.string().nullable().optional(),
   matchNumber: z.string().max(40).nullable().optional(),
@@ -163,6 +167,13 @@ export const registrationSchema = z.object({
 
 export const registrationsBulkSchema = z.object({
   registrations: z.array(registrationSchema).min(1),
+});
+
+/** Assigns a shooting-experience class to registrations in bulk (null clears it). */
+export const classificationBulkAssignSchema = z.object({
+  classificationId: z.string().min(1).nullable(),
+  /** When true (default) only registrations with no class are touched. */
+  onlyUnclassified: z.boolean().optional(),
 });
 
 const targetResultSchema = z.object({
@@ -253,6 +264,7 @@ export const csvImportSchema = z.object({
         club: z.string().optional(),
         divisionCode: z.string().optional(),
         categoryCode: z.string().optional(),
+        classificationCode: z.string().optional(),
         email: z.string().email().optional(),
         membershipNumber: z.string().optional(),
       }),

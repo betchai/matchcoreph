@@ -25,6 +25,7 @@ import {
 } from '../services/stages.js';
 import {
   batchRegistrationStatuses,
+  bulkAssignClassification,
   checkIn,
   getRegistration,
   listAttendance,
@@ -49,6 +50,7 @@ import { canInOrg } from '../services/auth.js';
 import { forbidden } from '../services/utils.js';
 import {
   checkinSchema,
+  classificationBulkAssignSchema,
   competitorStatusBatchSchema,
   matchDisciplinesSchema,
   matchDivisionsCategoriesSchema,
@@ -276,6 +278,13 @@ export function orgRoutes(app: FastifyInstance): void {
     return results;
   });
 
+  app.post('/api/orgs/:orgId/matches/:matchId/registrations/classification-bulk', async (req) => {
+    const { ctx, orgId } = orgScope(req, param(req, 'orgId'), 'competitor.manage');
+    const m = loadMatch(req, orgId, param(req, 'matchId'));
+    const input = classificationBulkAssignSchema.parse(body(req));
+    return bulkAssignClassification(req.db, m, input, { userId: ctx.user.id, username: ctx.user.username });
+  });
+
   app.get('/api/orgs/:orgId/matches/:matchId/registrations', async (req) => {
     const { orgId } = orgScope(req, param(req, 'orgId'), 'match.view');
     const m = loadMatch(req, orgId, param(req, 'matchId'));
@@ -312,6 +321,8 @@ export function orgRoutes(app: FastifyInstance): void {
     return updateRegistration(req.db, m, reg, {
       divisionId: input.divisionId as never,
       categoryId: input.categoryId as never,
+      classificationId: input.classificationId as never,
+      discipline: input.discipline as never,
       declaredPowerFactor: input.declaredPowerFactor as never,
       squadId: input.squadId as never,
       matchNumber: input.matchNumber as never,

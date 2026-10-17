@@ -1,7 +1,7 @@
 import type { Db } from '../db/client.js';
 import { uuid, notFound, conflict, badRequest } from './utils.js';
 import { audit } from './audit.js';
-import { getRuleset, listDivisions, listCategories, divisionById, categoryById } from './rulesets.js';
+import { getRuleset, listDivisions, listCategories, listClassifications, divisionById, categoryById, classificationById } from './rulesets.js';
 import type {
   Discipline,
   Match,
@@ -144,10 +144,13 @@ export function createMatch(
   // Seed the organization default ruleset's divisions & categories as the match's initial choice.
   const divs = listDivisions(db, defaults.id, true);
   const cats = listCategories(db, defaults.id, true);
+  const clss = listClassifications(db, defaults.id, true);
   const insDiv = db.prepare('INSERT INTO match_divisions (id, match_id, division_id) VALUES (?, ?, ?)');
   for (const d of divs) insDiv.run(uuid(), id, d.id);
   const insCat = db.prepare('INSERT INTO match_categories (id, match_id, category_id) VALUES (?, ?, ?)');
   for (const c of cats) insCat.run(uuid(), id, c.id);
+  const insCls = db.prepare('INSERT INTO match_classifications (id, match_id, classification_id) VALUES (?, ?, ?)');
+  for (const c of clss) insCls.run(uuid(), id, c.id);
 
   audit(db, {
     organizationId,
@@ -290,7 +293,7 @@ export function setMatchRuleset(
 export function setMatchDivisionsCategories(
   db: Db,
   match: Match,
-  input: { divisionIds: string[]; categoryIds: string[] },
+  input: { divisionIds: string[]; categoryIds: string[]; classificationIds?: string[] },
   actor: { userId: string; username: string | null },
 ): void {
   for (const d of input.divisionIds) {
@@ -305,12 +308,25 @@ export function setMatchDivisionsCategories(
       throw conflict('CATEGORY_RULESET_MISMATCH', `Category "${cat.name}" belongs to a different ruleset than the match.`);
     }
   }
+  for (const c of input.classificationIds ?? []) {
+    const cls = classificationById(db, c);
+    if (cls.rulesetId !== match.rulesetId) {
+      throw conflict('CLASSIFICATION_RULESET_MISMATCH', `Classification "${cls.name}" belongs to a different ruleset than the match.`);
+    }
+  }
   db.prepare('DELETE FROM match_divisions WHERE match_id = ?').run(match.id);
   db.prepare('DELETE FROM match_categories WHERE match_id = ?').run(match.id);
   const insDiv = db.prepare('INSERT INTO match_divisions (id, match_id, division_id) VALUES (?, ?, ?)');
   for (const d of input.divisionIds) insDiv.run(uuid(), match.id, d);
   const insCat = db.prepare('INSERT INTO match_categories (id, match_id, category_id) VALUES (?, ?, ?)');
   for (const c of input.categoryIds) insCat.run(uuid(), match.id, c);
+  // Classifications are replaced only when explicitly supplied, so older
+  // clients that omit the field never wipe the seeded set.
+  if (input.classificationIds !== undefined) {
+    db.prepare('DELETE FROM match_classifications WHERE match_id = ?').run(match.id);
+    const insCls = db.prepare('INSERT INTO match_classifications (id, match_id, classification_id) VALUES (?, ?, ?)');
+    for (const c of input.classificationIds) insCls.run(uuid(), match.id, c);
+  }
   audit(db, {
     organizationId: match.organizationId,
     userId: actor.userId,
@@ -318,7 +334,7 @@ export function setMatchDivisionsCategories(
     action: 'MATCH_MODIFIED',
     entity: 'matches',
     entityId: match.id,
-    newValue: { divisionIds: input.divisionIds, categoryIds: input.categoryIds },
+    newValue: { divisionIds: input.divisionIds, categoryIds: input.categoryIds, classificationIds: input.classificationIds },
   });
 }
 
@@ -446,6 +462,9 @@ export function matchView(db: Db, match: Match): Record<string, unknown> {
   const categories = db
     .prepare('SELECT c.* FROM match_categories mc JOIN categories c ON c.id = mc.category_id WHERE mc.match_id = ?')
     .all(match.id) as Record<string, unknown>[];
+  const classifications = db
+    .prepare('SELECT c.* FROM match_classifications mc JOIN classifications c ON c.id = mc.classification_id WHERE mc.match_id = ?')
+    .all(match.id) as Record<string, unknown>[];
   const stages = db.prepare('SELECT * FROM stages WHERE match_id = ? AND active = 1 ORDER BY number').all(match.id) as Record<string, unknown>[];
   const squads = db.prepare('SELECT * FROM squads WHERE match_id = ? ORDER BY name').all(match.id) as Record<string, unknown>[];
   const registrations = db.prepare('SELECT count(*) c FROM match_registrations WHERE match_id = ?').get(match.id) as { c: number };
@@ -464,6 +483,13 @@ export function matchView(db: Db, match: Match): Record<string, unknown> {
       id: String(c.id),
       code: String(c.code),
       name: String(c.name),
+      discipline: c.discipline as Discipline,
+    })),
+    classifications: classifications.map((c) => ({
+      id: String(c.id),
+      code: String(c.code),
+      name: String(c.name),
+      discipline: c.discipline as Discipline,
     })),
     stageCount: stages.length,
     squadCount: squads.length,

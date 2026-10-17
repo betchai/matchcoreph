@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 5;
 
 export const DDL: string[] = [
   // ── Platform ──────────────────────────────────────────────────────────────
@@ -152,6 +152,19 @@ export const DDL: string[] = [
     updated_at TEXT NOT NULL,
     UNIQUE (code, ruleset_id)
   );`,
+  `
+  CREATE TABLE IF NOT EXISTS classifications (
+    id TEXT PRIMARY KEY,
+    code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    discipline TEXT,
+    ruleset_id TEXT NOT NULL REFERENCES rulesets(id) ON DELETE CASCADE,
+    description TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (code, ruleset_id)
+  );`,
 
   // ── Shooters (platform-wide roster; not tied to an organization) ──────────
   `
@@ -227,6 +240,13 @@ export const DDL: string[] = [
     UNIQUE (match_id, category_id)
   );`,
   `
+  CREATE TABLE IF NOT EXISTS match_classifications (
+    id TEXT PRIMARY KEY,
+    match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+    classification_id TEXT NOT NULL REFERENCES classifications(id) ON DELETE CASCADE,
+    UNIQUE (match_id, classification_id)
+  );`,
+  `
   CREATE TABLE IF NOT EXISTS stages (
     id TEXT PRIMARY KEY,
     match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
@@ -294,6 +314,8 @@ export const DDL: string[] = [
     shooter_number TEXT NOT NULL,
     division_id TEXT,
     category_id TEXT,
+    classification_id TEXT,
+    discipline TEXT,
     declared_power_factor TEXT NOT NULL DEFAULT 'MINOR',
     squad_id TEXT,
     status TEXT NOT NULL DEFAULT 'REGISTERED',

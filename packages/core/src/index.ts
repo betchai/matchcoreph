@@ -9,6 +9,7 @@ export * from './rules/parameterDefs.js';
 export * from './rules/disciplines.js';
 export * from './rules/divisions.js';
 export * from './rules/categories.js';
+export * from './rules/classifications.js';
 
 // Scoring engine (pure, UI-independent)
 export * from './scoring/engine.js';
