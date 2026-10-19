@@ -25,8 +25,10 @@ type StandingsRow = {
   shooterName: string;
   matchNumber: string | null;
   declaredPowerFactor: string;
+  divisionId: string | null;
   divisionName: string | null;
   categoryName: string | null;
+  classificationId: string | null;
   classificationName: string | null;
   discipline: string | null;
   disciplineName: string | null;
@@ -55,6 +57,13 @@ type StageSummary = {
   divisionWinnerName: string | null;
   completed: boolean;
 };
+
+/** "Experienced (Class A)" -> "Class A"; falls back to the raw name. */
+function classLabel(name: string | null): string {
+  const match = name?.match(/\(Class ([^)]+)\)/);
+  if (match) return `Class ${match[1]}`;
+  return name ?? 'Unclassified';
+}
 
 const REPORTS = [
   { label: 'Results CSV', file: 'results.csv' },
@@ -97,13 +106,56 @@ export default function ControlPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orgId, matchId]);
 
+  // Drop a division/class selection that doesn't exist in the current scope,
+  // e.g. Class A chosen under "All disciplines" but no Class A shooter exists
+  // in the newly selected discipline.
+  useEffect(() => {
+    if (!standings || group === 'overall') return;
+    const scoped = discipline !== 'overall'
+      ? standings.disciplines.find((d) => (d.discipline ?? '__NONE__') === discipline)?.rows ?? []
+      : standings.overall;
+    const key = group.startsWith('class:') ? group.slice('class:'.length) : group;
+    const exists = group.startsWith('class:')
+      ? scoped.some((r) => (r.classificationId ?? '__NONE__') === key)
+      : scoped.some((r) => (r.divisionId ?? '__NONE__') === key);
+    if (!exists) setGroup('overall');
+  }, [standings, group, discipline]);
+
   if (!stats || !standings) return error ? <ErrorBanner message={error} /> : <Spinner />;
 
-  const rows = discipline !== 'overall'
+  // Filters combine: discipline scopes the field, then the second dropdown
+  // (division or class) narrows it — e.g. Handgun + Class A. With no discipline
+  // chosen, the selected group's own partition stays the base so single-filter
+  // views keep their within-group ranks (1..n), matching Live Results.
+  const optionScope = discipline !== 'overall'
     ? standings.disciplines.find((d) => (d.discipline ?? '__NONE__') === discipline)?.rows ?? []
+    : standings.overall;
+
+  const groupKey = group.startsWith('class:') ? group.slice('class:'.length) : group;
+  const baseRows = discipline !== 'overall'
+    ? optionScope
     : group === 'overall'
       ? standings.overall
-      : standings.divisions.find((d) => (d.divisionId ?? '__NONE__') === group)?.rows ?? [];
+      : group.startsWith('class:')
+        ? standings.classifications.find((c) => (c.classificationId ?? '__NONE__') === groupKey)?.rows ?? []
+        : standings.divisions.find((d) => (d.divisionId ?? '__NONE__') === group)?.rows ?? [];
+
+  const rows = baseRows
+    .filter((r) => discipline === 'overall' || (r.discipline ?? '__NONE__') === discipline)
+    .filter((r) => group === 'overall'
+      || (group.startsWith('class:')
+        ? (r.classificationId ?? '__NONE__') === groupKey
+        : (r.divisionId ?? '__NONE__') === group));
+
+  // Options come from the discipline scope only (never from the narrowed rows)
+  // so the dropdowns never offer a combination that would come up empty.
+  const divisionOptions = [...new Map(optionScope.map((r) => [r.divisionId ?? '__NONE__', r.divisionName] as const))]
+    .map(([id, name]) => ({ id, label: `${name ?? 'Overall'} division` }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+
+  const classOptions = [...new Map(optionScope.map((r) => [r.classificationId ?? '__NONE__', r.classificationName] as const))]
+    .map(([id, name]) => ({ id, label: classLabel(name) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 
   return (
     <div className="space-y-5">
@@ -163,17 +215,20 @@ export default function ControlPage() {
             <h3 className="text-sm font-bold text-ink">Standings</h3>
             <div className="flex items-center gap-2">
               {standings.disciplines.length > 1 ? (
-                <Select value={discipline} onChange={(e) => { setDiscipline(e.target.value); setGroup('overall'); }} className="w-auto px-2 py-1.5 text-xs">
+                <Select value={discipline} onChange={(e) => setDiscipline(e.target.value)} className="w-auto px-2 py-1.5 text-xs">
                   <option value="overall">All disciplines</option>
                   {standings.disciplines.map((d) => (
                     <option key={d.discipline ?? '__'} value={d.discipline ?? '__NONE__'}>{d.disciplineName ?? 'Unassigned'}</option>
                   ))}
                 </Select>
               ) : null}
-              <Select value={group} onChange={(e) => setGroup(e.target.value)} className="w-auto px-2 py-1.5 text-xs" disabled={discipline !== 'overall'}>
+              <Select value={group} onChange={(e) => setGroup(e.target.value)} className="w-auto px-2 py-1.5 text-xs">
                 <option value="overall">Overall</option>
-                {standings.divisions.map((d) => (
-                  <option key={d.divisionId ?? '__'} value={d.divisionId ?? '__NONE__'}>{d.divisionName ?? 'Overall'} division</option>
+                {divisionOptions.map((d) => (
+                  <option key={d.id} value={d.id}>{d.label}</option>
+                ))}
+                {classOptions.map((c) => (
+                  <option key={c.id} value={`class:${c.id}`}>{c.label}</option>
                 ))}
               </Select>
             </div>

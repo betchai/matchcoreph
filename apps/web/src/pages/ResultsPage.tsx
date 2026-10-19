@@ -14,8 +14,11 @@ type StandingsRow = {
   shooterName: string;
   matchNumber: string | null;
   declaredPowerFactor: string;
+  divisionId: string | null;
   divisionName: string | null;
+  categoryId: string | null;
   categoryName: string | null;
+  classificationId: string | null;
   classificationName: string | null;
   discipline: string | null;
   disciplineName: string | null;
@@ -131,14 +134,19 @@ export default function ResultsPage() {
 
   useEffect(() => {
     if (!standings) return;
-    const hasCategory = standings.categories.some((c) => (c.categoryId ?? '__NONE__') === category);
-    const hasDivision = standings.divisions.some((d) => (d.divisionId ?? '__NONE__') === group);
-    const hasClassification = standings.classifications.some((c) => (c.classificationId ?? '__NONE__') === classification);
-    const hasDiscipline = standings.disciplines.some((d) => (d.discipline ?? '__NONE__') === discipline);
-    if (category !== 'overall' && !hasCategory) setCategory('overall');
-    if (classification !== 'overall' && !hasClassification) setClassification('overall');
-    if (discipline !== 'overall' && !hasDiscipline) setDiscipline('overall');
-    if (group !== 'overall' && !hasDivision) setGroup('overall');
+    if (discipline !== 'overall' && !standings.disciplines.some((d) => (d.discipline ?? '__NONE__') === discipline)) {
+      setDiscipline('overall');
+      return;
+    }
+    // Class / category / division selections are validated against the current
+    // discipline scope: they only need to exist within Handgun (say), not in
+    // the whole match, now that filters combine.
+    const scope = discipline !== 'overall'
+      ? standings.disciplines.find((d) => (d.discipline ?? '__NONE__') === discipline)?.rows ?? []
+      : standings.overall;
+    if (category !== 'overall' && !scope.some((r) => (r.categoryId ?? '__NONE__') === category)) setCategory('overall');
+    if (classification !== 'overall' && !scope.some((r) => (r.classificationId ?? '__NONE__') === classification)) setClassification('overall');
+    if (group !== 'overall' && !scope.some((r) => (r.divisionId ?? '__NONE__') === group)) setGroup('overall');
   }, [standings, category, group, classification, discipline]);
 
   useEffect(() => {
@@ -169,12 +177,13 @@ export default function ResultsPage() {
     setError('');
     setExporting(true);
     try {
-      // Export exactly what the current tab/filter shows.
+      // Export exactly what the current tab/filter shows; every active filter
+      // is sent so combined views (e.g. Handgun + Class A) export the same rows.
       const params = new URLSearchParams();
       if (discipline !== 'overall') params.set('discipline', discipline);
       if (classification !== 'overall') params.set('classificationId', classification);
-      else if (category !== 'overall') params.set('categoryId', category);
-      else if (group !== 'overall') params.set('divisionId', group);
+      if (category !== 'overall') params.set('categoryId', category);
+      if (group !== 'overall') params.set('divisionId', group);
       const qs = params.toString();
       const res = await fetch(`/api/orgs/${orgId}/matches/${matchId}/reports/results.csv${qs ? `?${qs}` : ''}`);
       if (!res.ok) throw new Error('Could not export results.');
@@ -198,21 +207,62 @@ export default function ResultsPage() {
 
   if (!standings || !stageSummaries) return error ? <ErrorBanner message={error} /> : <Spinner />;
 
-  const rows =
-    discipline !== 'overall'
-      ? standings.disciplines.find((d) => (d.discipline ?? '__NONE__') === discipline)?.rows ?? []
-      : classification !== 'overall'
-        ? standings.classifications.find((c) => (c.classificationId ?? '__NONE__') === classification)?.rows ?? []
-        : category !== 'overall'
-          ? standings.categories.find((c) => (c.categoryId ?? '__NONE__') === category)?.rows ?? []
-          : group === 'overall'
-            ? standings.overall
-            : standings.divisions.find((d) => (d.divisionId ?? '__NONE__') === group)?.rows ?? [];
+  // Filters combine instead of overriding each other: discipline scopes the
+  // field, then class / category / division narrow it (e.g. Handgun + Class A).
+  // Ranks are those of the winning scope — with no discipline chosen the selected
+  // group's own partition stays the base, so single-filter views keep the
+  // within-group ranks (1..n) they always had.
+  const optionScope = discipline !== 'overall'
+    ? standings.disciplines.find((d) => (d.discipline ?? '__NONE__') === discipline)?.rows ?? []
+    : standings.overall;
+
+  const baseRows = discipline !== 'overall'
+    ? optionScope
+    : classification !== 'overall'
+      ? standings.classifications.find((c) => (c.classificationId ?? '__NONE__') === classification)?.rows ?? []
+      : category !== 'overall'
+        ? standings.categories.find((c) => (c.categoryId ?? '__NONE__') === category)?.rows ?? []
+        : group !== 'overall'
+          ? standings.divisions.find((d) => (d.divisionId ?? '__NONE__') === group)?.rows ?? []
+          : standings.overall;
+
+  const rows = baseRows
+    .filter((r) => discipline === 'overall' || (r.discipline ?? '__NONE__') === discipline)
+    .filter((r) => classification === 'overall' || (r.classificationId ?? '__NONE__') === classification)
+    .filter((r) => category === 'overall' || (r.categoryId ?? '__NONE__') === category)
+    .filter((r) => group === 'overall' || (r.divisionId ?? '__NONE__') === group);
+
+  // Options come from the discipline scope only (never from the narrowed rows)
+  // so every choice offered stays selectable.
+  const classOptions = [...new Map(optionScope.map((r) => [r.classificationId ?? '__NONE__', r.classificationName] as const))]
+    .map(([id, name]) => ({ id, label: name ?? 'Unclassified' }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+
+  const categoryOptions = [...new Map(optionScope.map((r) => [r.categoryId ?? '__NONE__', r.categoryName] as const))]
+    .map(([id, name]) => ({ id, label: name ?? 'Overall' }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+
+  const divisionOptions = [...new Map(optionScope.map((r) => [r.divisionId ?? '__NONE__', r.divisionName] as const))]
+    .map(([id, name]) => ({ id, label: `${name ?? 'Overall'} division` }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 
   const scoredCount = stageSummaries.reduce((sum, s) => sum + s.scoredCount, 0);
   const stagesWithScores = stageSummaries.filter((s) => s.scoredCount > 0).length;
   const maxScored = Math.max(1, ...stageSummaries.map((s) => s.scoredCount));
   const rankedCount = rows.filter((r) => r.hasScores).length;
+
+  // Match % = share of every stage's declared maximum points (a "perfect match"
+  // is 100%). Time-scoring stages award no stage points, so they are excluded
+  // from the denominator.
+  const maxPossiblePoints = stageSummaries
+    .filter((s) => !isTimeScoringMethod(s.scoringMethod))
+    .reduce((sum, s) => sum + s.maximumStagePoints, 0);
+  // % of Leader = share of the overall match leader's total. Always taken from
+  // the unfiltered overall standings so the value stays stable across tabs.
+  const leaderTotal = standings.overall[0]?.hasScores ? standings.overall[0].matchTotal : 0;
+
+  const matchPct = (total: number) => (maxPossiblePoints > 0 ? `${((total / maxPossiblePoints) * 100).toFixed(2)}%` : '–');
+  const leaderPct = (total: number) => (leaderTotal > 0 ? `${((total / leaderTotal) * 100).toFixed(2)}%` : '–');
 
   return (
     <div className="space-y-5">
@@ -276,12 +326,7 @@ export default function ResultsPage() {
                       <button
                         key={val}
                         type="button"
-                        onClick={() => {
-                          setDiscipline(val);
-                          setClassification('overall');
-                          setCategory('overall');
-                          setGroup('overall');
-                        }}
+                        onClick={() => setDiscipline(val)}
                         className={`rounded-md px-2.5 py-1 text-xs font-bold transition ${discipline === val ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'}`}
                       >
                         {d.disciplineName ?? 'Unassigned'}
@@ -290,7 +335,7 @@ export default function ResultsPage() {
                   })}
                 </div>
               ) : null}
-              {standings.classifications.length > 0 ? (
+              {classOptions.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1 rounded-lg border border-line bg-navy-2 p-1">
                   <button
                     type="button"
@@ -299,25 +344,24 @@ export default function ResultsPage() {
                   >
                     All classes
                   </button>
-                  {standings.classifications.map((c) => {
-                    const val = c.classificationId ?? '__NONE__';
+                  {classOptions.map((c) => {
+                    const val = c.id;
                     return (
                       <button
                         key={val}
                         type="button"
                         onClick={() => setClassification(val)}
-                        disabled={discipline !== 'overall'}
                         className={`rounded-md px-2.5 py-1 text-xs font-bold transition ${
-                          discipline !== 'overall' ? 'cursor-not-allowed text-[#5a5e63]' : classification === val ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'
+                          classification === val ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'
                         }`}
                       >
-                        {c.classificationName ?? 'Unclassified'}
+                        {c.label}
                       </button>
                     );
                   })}
                 </div>
               ) : null}
-              {standings.categories.length > 0 ? (
+              {categoryOptions.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1 rounded-lg border border-line bg-navy-2 p-1">
                   <button
                     type="button"
@@ -326,28 +370,27 @@ export default function ResultsPage() {
                   >
                     All categories
                   </button>
-                  {standings.categories.map((c) => {
-                    const val = c.categoryId ?? '__NONE__';
+                  {categoryOptions.map((c) => {
+                    const val = c.id;
                     return (
                       <button
                         key={val}
                         type="button"
                         onClick={() => setCategory(val)}
-                        disabled={classification !== 'overall' || discipline !== 'overall'}
                         className={`rounded-md px-2.5 py-1 text-xs font-bold transition ${
-                          classification !== 'overall' || discipline !== 'overall' ? 'cursor-not-allowed text-[#5a5e63]' : category === val ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'
+                          category === val ? 'bg-accent text-[#17181a]' : 'text-muted hover:text-ink'
                         }`}
                       >
-                        {c.categoryName ?? 'Overall'}
+                        {c.label}
                       </button>
                     );
                   })}
                 </div>
               ) : null}
-              <Select value={group} onChange={(e) => setGroup(e.target.value)} className="w-auto px-2 py-1.5 text-xs" disabled={category !== 'overall' || classification !== 'overall' || discipline !== 'overall'}>
+              <Select value={group} onChange={(e) => setGroup(e.target.value)} className="w-auto px-2 py-1.5 text-xs">
                 <option value="overall">All divisions</option>
-                {standings.divisions.map((d) => (
-                  <option key={d.divisionId ?? '__'} value={d.divisionId ?? '__NONE__'}>{d.divisionName ?? 'Overall'} division</option>
+                {divisionOptions.map((d) => (
+                  <option key={d.id} value={d.id}>{d.label}</option>
                 ))}
               </Select>
             </div>
@@ -367,6 +410,8 @@ export default function ResultsPage() {
                     <Th>Class</Th>
                     <Th>PF</Th>
                     <Th right>Total</Th>
+                    <Th right>Match %</Th>
+                    <Th right>% of Leader</Th>
                   </tr>
                 </thead>
                 <tbody>
@@ -386,6 +431,8 @@ export default function ResultsPage() {
                       <Td className="text-muted">{r.classificationName ?? '—'}</Td>
                       <Td className="text-muted">{r.declaredPowerFactor}</Td>
                       <Td right mono className={r.hasScores ? 'font-semibold text-ink' : 'text-muted'}>{r.hasScores ? r.matchTotal.toFixed(3) : '–'}</Td>
+                      <Td right mono className={r.hasScores ? 'font-semibold text-ink' : 'text-muted'}>{r.hasScores ? matchPct(r.matchTotal) : '–'}</Td>
+                      <Td right mono className={r.hasScores ? undefined : 'text-muted'}>{r.hasScores ? leaderPct(r.matchTotal) : '–'}</Td>
                     </tr>
                   ))}
                 </tbody>

@@ -83,6 +83,13 @@ type ScoreRow = {
   penaltyPoints: number | null;
 };
 
+/**
+ * Scores that count as confirmed for insights — the same final-score set the
+ * server uses (matches.ts / scores.ts). An exact === 'VERIFIED' check drops
+ * LOCKED scores, since locking after results publish rewrites VERIFIED → LOCKED.
+ */
+const CONFIRMED_SCORE_STATUSES = new Set(['VERIFIED', 'CORRECTED', 'LOCKED']);
+
 const money = (n: number) => `₱${n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 const pct = (n: number) => `${n.toFixed(1)}%`;
@@ -255,7 +262,7 @@ export default function InsightsPage() {
     }
     const stageHunters = [...stageWins.entries()].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count }));
 
-    const disciplineRows = (scores ?? []).filter((r) => r.status === 'VERIFIED');
+    const disciplineRows = (scores ?? []).filter((r) => CONFIRMED_SCORE_STATUSES.has(r.status));
     const disciplineSource = disciplineRows.length > 0 ? disciplineRows : scores ?? [];
     const discipline = (() => {
       const byReg = new Map<string, { name: string; stages: Set<string>; misses: number; nos: number; proc: number; other: number; penPts: number }>();
