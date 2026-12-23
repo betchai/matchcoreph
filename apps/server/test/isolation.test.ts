@@ -49,6 +49,23 @@ describe('tenant isolation', () => {
 
     const scores = await u.app.inject(authed({ method: 'GET', url: `/api/orgs/${u.orgId}/matches/${u.matchId}/scores` }, token));
     expect(scores.statusCode).toBe(200);
+
+    // Platform admins hold competitor.manage / checkin.manage: they can edit a
+    // registration and check a competitor in from any org.
+    const edit = await u.app.inject(authed({
+      method: 'PATCH',
+      url: `/api/orgs/${u.orgId}/matches/${u.matchId}/registrations/${u.registrationIds[0]}`,
+      payload: { notes: 'platform admin edit', matchNumber: '007' },
+    }, token));
+    expect(edit.statusCode).toBe(200);
+    expect(JSON.parse(edit.body)).toMatchObject({ notes: 'platform admin edit', matchNumber: '007' });
+
+    const checkin = await u.app.inject(authed({
+      method: 'POST',
+      url: `/api/orgs/${u.orgId}/matches/${u.matchId}/checkin`,
+      payload: { registrationId: u.registrationIds[1] },
+    }, token));
+    expect(checkin.statusCode).toBe(200);
   });
 
   it('platform admin can archive/cancel matches but not set arbitrary status', async () => {

@@ -193,7 +193,8 @@ Full CRUD with validation against target types, `requiredHits ≥ 1`, and declar
 ### 5.5 Registrations & score PINs — `services/registrations.ts`
 
 - Registration validates: no duplicates, division/category enabled for the match, no Major PF in Minor-only divisions (`DIVISION_NO_MAJOR`).
-- **Score PIN**: optional 4-digit PIN, stored as a bcrypt hash, set/changed only while status is `REGISTERED` (else `PIN_FROZEN`).
+- **Edit registration** (`PATCH /…/registrations/:reg`, `competitor.manage` — platform super admin and organization admin included): discipline, division, category, class, power factor, squad, match number, notes, payment (paid / mode) and the verify PIN. Editing stays open for the whole match — including the division, whose change re-ranks the competitor and the standings; only the verify PIN locks on the first saved score (`PIN_FROZEN`). The web dialog (`RegistrationEditDialog`) also exposes the audited status change (check-in records attendance; DQ requires a reason).
+- **Score PIN**: optional 4-digit PIN, stored as a bcrypt hash, set/changed/cleared while the competitor has no scores (else `PIN_FROZEN`).
 - **Forgotten PIN recovery** (`resetRegistrationPin` + `POST /scores/forgot-pin`, guarded by `score.submit`): staff set a fresh PIN; the old one can never be read. Audited as `SCORE_PIN_RESET`.
 - Competitor status changes are audited; **DQ is immutable** once set; check-in records attendance and optionally assigns a squad.
 
@@ -273,7 +274,7 @@ Shell = sidebar (desktop) + bottom tab bar (mobile). Permissions drive UI visibi
 
 ### 6.3 Setup wizard (`pages/ConfigurePage.tsx`)
 
-7-step guided setup with per-step completion checklist, auto-advance to first incomplete step, inline editable registrations (ComboBox shooter search, division/category/PF/squad), **"Verify PIN"** input at registration, status dropdown, publish gate, and a "PIN set" badge in the verify column.
+7-step guided setup with per-step completion checklist, auto-advance to first incomplete step, inline editable registrations (ComboBox shooter search, division/category/PF/squad), **"Verify PIN"** input at registration, status dropdown, publish gate, and a "PIN set" badge in the verify column. Each row also has an **Edit** action opening the full registration dialog (discipline, division, class, category, power factor, squad, match number, notes, payment, PIN, status); the same dialog is reachable from the match overview's registration list for admins with `competitor.manage`.
 
 ### 6.4 Live results & control center
 

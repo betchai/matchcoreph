@@ -358,6 +358,10 @@ export function computeMatchStandings(db: Db, match: Match, opts: { persist?: bo
     );
     const all = [overall, ...divisions.map((d) => d.rows)].flat();
     for (const row of all) {
+      // match_results is keyed by division, so a competitor without one (still
+      // allowed at registration) has nowhere to go here. They remain visible in
+      // the computed standings under the "Overall" group.
+      if (!row.divisionId) continue;
       upsert.run(
         uuid(),
         match.id,

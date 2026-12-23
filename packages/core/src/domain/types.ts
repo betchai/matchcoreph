@@ -268,6 +268,8 @@ export interface MatchRegistration {
   updatedAt: string;
   /** True when a 4-digit score-verification PIN is set on this registration. */
   hasScorePin?: boolean;
+  /** True once at least one score exists — division and PIN edits freeze here. */
+  hasScores?: boolean;
   /** True when the shooter has paid the match registration fee. */
   paid: boolean;
   /** How the registration fee was paid (CASH / GCASH / SPLIT / OTHER). */

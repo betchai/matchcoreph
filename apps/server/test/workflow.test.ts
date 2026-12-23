@@ -523,3 +523,36 @@ describe('forgotten PIN recovery', () => {
     expect(res.json().error).toBe('SCORE_PIN_INVALID');
   });
 });
+
+describe('registration editing', () => {
+  it('lets an admin change the division after the competitor already has scores', async () => {
+    const standard = (
+      u.db
+        .prepare(
+          `SELECT md.division_id AS id FROM match_divisions md
+           JOIN divisions d ON d.id = md.division_id
+           WHERE md.match_id = ? AND d.name = 'Standard'`,
+        )
+        .get(u.matchId) as { id: string }
+    ).id;
+
+    const res = await u.app.inject(
+      authed(
+        {
+          method: 'PATCH',
+          url: `/api/orgs/${u.orgId}/matches/${u.matchId}/registrations/${u.registrationIds[0]}`,
+          payload: { divisionId: standard },
+        },
+        u.adminToken,
+      ),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(res.json().divisionId).toBe(standard);
+    expect(res.json().hasScores).toBe(true);
+
+    // Live standings immediately reflect the new division.
+    const results = (await u.app.inject(authed({ method: 'GET', url: `/api/orgs/${u.orgId}/matches/${u.matchId}/results` }, u.adminToken))).json();
+    const row = results.overall.find((r: { registrationId: string }) => r.registrationId === u.registrationIds[0]);
+    expect(row.divisionName).toBe('Standard');
+  });
+});

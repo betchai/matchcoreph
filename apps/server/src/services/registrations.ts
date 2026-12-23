@@ -36,7 +36,17 @@ export function getRegistration(db: Db, match: Match, registrationId: string): M
     .prepare('SELECT * FROM match_registrations WHERE id = ? AND match_id = ?')
     .get(registrationId, match.id) as Record<string, unknown> | undefined;
   if (!row) throw notFound('Competitor registration not found.');
-  return mapRegistration(row);
+  return {
+    ...mapRegistration(row),
+    // Drives which fields an admin may still change (division / PIN freeze on
+    // the first saved score, not on check-in).
+    hasScores: hasScores(db, registrationId),
+  };
+}
+
+/** True once at least one score exists for the registration. */
+function hasScores(db: Db, registrationId: string): boolean {
+  return Boolean(db.prepare('SELECT 1 FROM scores WHERE registration_id = ? LIMIT 1').get(registrationId));
 }
 
 /** Disciplines offered by a match, falling back to its ruleset's discipline. */
@@ -290,9 +300,6 @@ export function updateRegistration(
   actor: { userId: string; username: string | null },
 ): MatchRegistration {
   if (patch.divisionId && patch.divisionId !== registration.divisionId) {
-    if (registration.status !== 'REGISTERED') {
-      throw conflict('DIVISION_FROZEN', 'Division may only be changed before the competitor starts the match.');
-    }
     const div = divisionById(db, patch.divisionId);
     const inMatch = db.prepare('SELECT id FROM match_divisions WHERE match_id = ? AND division_id = ?').get(match.id, patch.divisionId);
     if (!inMatch) throw badRequest('DIVISION_NOT_IN_MATCH', `Division "${div.name}" is not enabled for this match.`);
@@ -322,8 +329,8 @@ export function updateRegistration(
   if (patch.scorePin === undefined) {
     pinHash = existingHash;
   } else {
-    if (registration.status !== 'REGISTERED') {
-      throw conflict('PIN_FROZEN', 'The verification PIN may only be set while the competitor is still REGISTERED.');
+    if (hasScores(db, registration.id)) {
+      throw conflict('PIN_FROZEN', 'The verification PIN is locked once this competitor has scores.');
     }
     if (patch.scorePin === null) {
       pinHash = null;
@@ -361,6 +368,11 @@ export function updateRegistration(
     now,
     registration.id,
   );
+  // Cached rankings are keyed by division: drop this competitor's row so the
+  // next standings read re-inserts it under the new division.
+  if (patch.divisionId !== undefined && patch.divisionId !== registration.divisionId) {
+    db.prepare('DELETE FROM match_results WHERE match_id = ? AND registration_id = ?').run(match.id, registration.id);
+  }
   audit(db, {
     organizationId: match.organizationId,
     userId: actor.userId,

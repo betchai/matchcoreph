@@ -326,6 +326,7 @@ export function orgRoutes(app: FastifyInstance): void {
       declaredPowerFactor: input.declaredPowerFactor as never,
       squadId: input.squadId as never,
       matchNumber: input.matchNumber as never,
+      notes: input.notes as never,
       scorePin: input.scorePin as never,
       paid: input.paid as never,
       paymentMode: input.paymentMode as never,

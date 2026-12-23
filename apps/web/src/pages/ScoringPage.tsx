@@ -68,6 +68,36 @@ type ScoreWithCompetitor = {
 
 type TargetScoreInput = { targetId: string; zoneHits?: string[]; hits?: number; steelMisses?: number; noShootHits?: number };
 
+type TargetDetail = {
+  targetId: string;
+  targetType: string;
+  requiredHits: number | null;
+  hitsRecorded: number;
+  rawPoints: number;
+  misses: number;
+  noShootHits: number;
+  extraHits: number;
+  zoneCounts: { A: number; C: number; D: number };
+};
+
+type PreviewResult = {
+  valid: boolean;
+  hitFactor: number | null;
+  finalTimeSeconds: number | null;
+  rawPoints: number | null;
+  penaltyPoints: number;
+  netPoints: number | null;
+  timeSeconds: number | null;
+  timeAdjustmentsSeconds: number;
+  timeAdjustments: { alpha: number; charlie: number; delta: number; miss: number; noShoot: number; procedural: number; other: number };
+  misses: number;
+  noShootHits: number;
+  procedurals: number;
+  targetDetails: TargetDetail[];
+  configErrors: { code: string; message: string }[];
+  warnings: string[];
+};
+
 interface EditorState {
   registration: Registration;
   existingId: string | null;
@@ -101,6 +131,9 @@ function normalizeTimeOnBlur(v: string): string {
 const isPaper = (t: Target) => t.targetType === 'PAPER' || t.targetType === 'CUSTOM';
 const isSteel = (t: Target) => t.targetType === 'STEEL' || t.targetType === 'POPPER' || t.targetType === 'PLATE';
 const isNoShoot = (t: Target) => t.targetType === 'PAPER_NO_SHOOT';
+/** Under Comstock/IPSC/PPSA, steel/popper/plate score a single stipulated hit;
+ *  a hit scores steelPointValue (5) and a miss is a miss penalty (10). */
+const STEEL_REQUIRED_HITS = 1;
 
 const statusTone = (s: string): 'slate' | 'sky' | 'emerald' | 'amber' | 'rose' =>
   s === 'VERIFIED' || s === 'LOCKED' ? 'emerald' : s === 'DRAFT' ? 'sky' : s === 'SUBMITTED' ? 'amber' : s === 'DISPUTED' || s === 'DQ' ? 'rose' : 'slate';
@@ -287,7 +320,11 @@ function TargetEditor({ target, required, state, set, disabled }: {
         ...state,
         targets: {
           ...state.targets,
-          [target.id]: { targetId: target.id, hits: rec === 'HIT' ? 1 : 0, steelMisses: rec === 'MISS' ? 1 : 0 },
+          [target.id]: {
+            targetId: target.id,
+            hits: rec === 'HIT' ? STEEL_REQUIRED_HITS : 0,
+            steelMisses: rec === 'MISS' ? STEEL_REQUIRED_HITS : 0,
+          },
         },
       });
     return (
@@ -359,9 +396,7 @@ export default function ScoringPage() {
   const [newPin, setNewPin] = useState('');
   const [pinResetMsg, setPinResetMsg] = useState('');
   const [pinResetOk, setPinResetOk] = useState(false);
-  const [previewHf, setPreviewHf] = useState<number | null>(null);
-  const [previewFinalTime, setPreviewFinalTime] = useState<number | null>(null);
-  const [previewAdjust, setPreviewAdjust] = useState<number | null>(null);
+  const [preview, setPreview] = useState<PreviewResult | null>(null);
 
   const visibleRegs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -419,31 +454,16 @@ export default function ScoringPage() {
   }, [activeStageId, orgId, matchId]);
 
   useEffect(() => {
-    setPreviewHf(null);
-    setPreviewFinalTime(null);
-    setPreviewAdjust(null);
+    setPreview(null);
     if (!editor || !activeStageId) return;
     let cancelled = false;
     const t = window.setTimeout(() => {
-      void api<{ hitFactor: number | null; finalTimeSeconds: number | null; timeAdjustmentsSeconds: number | null; valid: boolean }>(`/api/orgs/${orgId}/matches/${matchId}/scores/preview`, {
+      void api<PreviewResult>(`/api/orgs/${orgId}/matches/${matchId}/scores/preview`, {
         method: 'POST',
         json: buildPayload('SUBMITTED'),
       })
-        .then((r) => {
-          if (cancelled) return;
-          if (r.valid) {
-            if (r.finalTimeSeconds !== null && isTimeScoring) setPreviewFinalTime(r.finalTimeSeconds);
-            if (r.timeAdjustmentsSeconds !== null && isTimeScoring) setPreviewAdjust(r.timeAdjustmentsSeconds);
-            if (!isTimeScoring) setPreviewHf(r.hitFactor);
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setPreviewHf(null);
-            setPreviewFinalTime(null);
-            setPreviewAdjust(null);
-          }
-        });
+        .then((r) => { if (!cancelled) setPreview(r); })
+        .catch(() => { if (!cancelled) setPreview(null); });
     }, 350);
     return () => {
       cancelled = true;
@@ -466,16 +486,30 @@ export default function ScoringPage() {
       const e = state.targets[t.id];
       if (isPaper(t)) {
         total += Math.max(0, requiredHitsFor(t) - (e?.zoneHits?.length ?? 0));
-      } else if ((e?.hits ?? 0) === 0) {
-        total += 1;
+      } else if (isSteel(t)) {
+        // Steel/plate is binary: HIT scores steelPointValue, otherwise a miss penalty.
+        total += (e?.hits ?? 0) > 0 ? 0 : STEEL_REQUIRED_HITS;
       }
     }
     return total;
   }
 
-  function scoreSummary(state: EditorState): { A: number; C: number; D: number; M: number; NS: number; P: number } {
+  type Summary = {
+    A: number; C: number; D: number; M: number; NS: number; P: number; STEEL: number;
+    rawPoints: number | null; penaltyPoints: number | null; netPoints: number | null;
+    fromPreview: boolean;
+  };
+
+  const num = (v: string) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  };
+
+  /** Immediate local summary used while the debounced server preview is pending. */
+  function localSummary(state: EditorState): Summary {
     const count = { A: 0, C: 0, D: 0 };
     let nsTargets = 0;
+    let steelHits = 0;
     for (const t of targets) {
       const e = state.targets[t.id];
       if (isPaper(t)) {
@@ -484,23 +518,81 @@ export default function ScoringPage() {
         }
       } else if (isNoShoot(t)) {
         nsTargets += e?.noShootHits ?? 0;
+      } else if (isSteel(t) && (e?.hits ?? 0) > 0) {
+        steelHits += 1;
       }
     }
-    const NS = nsTargets + (Number.isFinite(Number(state.paperNoShoots)) ? Number(state.paperNoShoots) : 0);
-    const P = Number.isFinite(Number(state.procedurals)) ? Number(state.procedurals) : 0;
-    return { ...count, M: derivedMisses(state), NS, P };
+    const NS = nsTargets + num(state.paperNoShoots);
+    const extraShots = activeStage?.maximumRounds != null
+      ? Math.max(0, num(state.shotsFired) - activeStage.maximumRounds) : 0;
+    // Comstock charges a procedural per shot fired beyond the stage's maximum rounds.
+    const P = num(state.procedurals) + (activeStage?.scoringMethod === 'COMSTOCK' ? extraShots : 0);
+    return {
+      ...count,
+      M: derivedMisses(state) + num(state.misses),
+      NS,
+      P,
+      STEEL: steelHits,
+      rawPoints: null,
+      penaltyPoints: null,
+      netPoints: null,
+      fromPreview: false,
+    };
+  }
+
+  /** Summary of scores prior to saving. Prefers the engine's exact calculation
+   *  (same Comstock logic used on submit) so plates/steel are counted identically. */
+  function scoreSummary(state: EditorState): Summary {
+    if (preview) {
+      const count = { A: 0, C: 0, D: 0 };
+      let steelHits = 0;
+      for (const d of preview.targetDetails) {
+        count.A += d.zoneCounts.A;
+        count.C += d.zoneCounts.C;
+        count.D += d.zoneCounts.D;
+        if ((d.targetType === 'STEEL' || d.targetType === 'POPPER' || d.targetType === 'PLATE') && d.hitsRecorded > 0) {
+          steelHits += 1;
+        }
+      }
+      return {
+        ...count,
+        M: preview.misses,
+        NS: preview.noShootHits,
+        P: preview.procedurals,
+        STEEL: steelHits,
+        rawPoints: preview.rawPoints,
+        penaltyPoints: preview.penaltyPoints,
+        netPoints: preview.netPoints,
+        fromPreview: true,
+      };
+    }
+    return localSummary(state);
   }
 
   function openScorecard(reg: Registration, mode: 'edit' | 'view' | 'override', confirmStep = false) {
     const score = scoreFor(reg.id);
-    const hits = score ? parseScores(score.hitsJson) : {};
+    const parsed = score ? parseScores(score.hitsJson) : {};
+    // Normalize steel/plate entries so UI matches scoring:
+    // - new score: default plates/steel to MISS (unscored = miss, same as paper)
+    // - existing score: convert legacy unset (hits=0,steelMisses=0) to explicit MISS
+    const hits: Record<string, TargetScoreInput> = { ...parsed };
+    for (const t of targets) {
+      if (!isSteel(t)) continue;
+      const e = hits[t.id];
+      if (!e) {
+        if (!score) hits[t.id] = { targetId: t.id, hits: 0, steelMisses: STEEL_REQUIRED_HITS };
+        continue;
+      }
+      if ((e.hits ?? 0) === 0 && (e.steelMisses ?? 0) === 0) {
+        hits[t.id] = { ...e, hits: 0, steelMisses: STEEL_REQUIRED_HITS };
+      }
+    }
     setPin('');
     setForgotPinOpen(false);
     setNewPin('');
     setPinResetMsg('');
     setPinResetOk(false);
-    setPreviewHf(null);
-    setPreviewFinalTime(null);
+    setPreview(null);
     setEditor({
       registration: reg,
       existingId: score?.id ?? null,
@@ -528,14 +620,16 @@ export default function ScoringPage() {
     const targetScores: TargetScoreInput[] = targets.map((t) => {
       const s = editor.targets[t.id] ?? {};
       if (isPaper(t)) return { targetId: t.id, zoneHits: s.zoneHits ?? [] };
-      if (isSteel(t)) return { targetId: t.id, hits: s.hits ?? 0, steelMisses: s.steelMisses ?? 0 };
+      if (isSteel(t)) {
+        // Comstock steel/plate/popper: one stipulated hit. HIT => +steelPointValue;
+        // untouched/MISS/cleared => one miss penalty (never 0/0, which drops the plate).
+        const hits = (s.hits ?? 0) > 0 ? STEEL_REQUIRED_HITS : 0;
+        const steelMisses = hits > 0 ? 0 : STEEL_REQUIRED_HITS;
+        return { targetId: t.id, hits, steelMisses };
+      }
       if (isNoShoot(t)) return { targetId: t.id, noShootHits: s.noShootHits ?? 0 };
       return { targetId: t.id };
     });
-    const num = (v: string) => {
-      const n = Number(v);
-      return Number.isFinite(n) ? n : 0;
-    };
     const timeSeconds = editor.timeSeconds.trim() === '' ? null : num(editor.timeSeconds);
     return {
       matchId,
@@ -920,14 +1014,29 @@ export default function ScoringPage() {
                   return (
                     <div className="rounded-xl border border-line bg-app p-4">
                       <p className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-muted">Score summary</p>
-                      <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                      <div className="grid grid-cols-3 gap-2 sm:grid-cols-7">
                         {tile('A', 'alpha', s.A, 'text-ink')}
                         {tile('C', 'charlie', s.C, 'text-ink')}
                         {tile('D', 'delta', s.D, 'text-ink')}
+                        {tile('ST', 'steel / plates', s.STEEL, 'text-emerald-300')}
                         {tile('M', 'misses', s.M, 'text-rose-300')}
                         {tile('NS', 'no-shoot', s.NS, 'text-amber-300')}
                         {tile('P', 'procedural', s.P, 'text-rose-300')}
                       </div>
+                      {!isTimeScoring && s.fromPreview ? (
+                        <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-line pt-3 text-xs text-muted">
+                          <span>Raw <strong className="text-ink tabular-nums">{s.rawPoints ?? '—'}</strong></span>
+                          <span>Penalties <strong className="text-rose-300 tabular-nums">{s.penaltyPoints}</strong></span>
+                          <span>Net <strong className="text-ink tabular-nums">{s.netPoints ?? '—'}</strong></span>
+                          <span className="text-[11px]">Steel hit = +5 pts, steel miss = −10 pts (Comstock)</span>
+                        </div>
+                      ) : null}
+                      {preview && (preview.configErrors.length > 0 || preview.warnings.length > 0) ? (
+                        <div className="mt-2 space-y-1 text-[11px] text-amber-500">
+                          {preview.configErrors.map((c, i) => <p key={`e${i}`}>{c.message}</p>)}
+                          {preview.warnings.map((w, i) => <p key={`w${i}`}>{w}</p>)}
+                        </div>
+                      ) : null}
                       <div className="mt-3 grid grid-cols-1 gap-2 border-t border-line pt-3 sm:grid-cols-3">
                         <div className="min-w-0 rounded-lg border border-line bg-panel px-3 py-2">
                           <p className="text-[10px] uppercase tracking-wider text-muted">Stage</p>
@@ -941,12 +1050,12 @@ export default function ScoringPage() {
                             {editor.timeSeconds.trim() !== '' && Number.isFinite(Number(editor.timeSeconds)) ? `${Number(editor.timeSeconds).toFixed(2)}s` : '—'}
                           </p>
                         </div>
-                        <div className={`rounded-lg border bg-panel px-3 py-2 ${isTimeScoring ? (previewFinalTime !== null ? 'border-brand/40 bg-brand/5' : 'border-line') : (previewHf !== null ? 'border-brand/40 bg-brand/5' : 'border-line')}`}>
+                        <div className={`rounded-lg border bg-panel px-3 py-2 ${isTimeScoring ? (preview?.finalTimeSeconds != null ? 'border-brand/40 bg-brand/5' : 'border-line') : (preview?.hitFactor != null ? 'border-brand/40 bg-brand/5' : 'border-line')}`}>
                           <p className="text-[10px] uppercase tracking-wider text-muted">{isTimeScoring ? 'Final time' : 'Hit factor'}</p>
-                          <p className={`mt-0.5 font-black tabular-nums ${(isTimeScoring ? previewFinalTime : previewHf) !== null ? 'text-ink' : 'text-muted'}`}>
+                          <p className={`mt-0.5 font-black tabular-nums ${(isTimeScoring ? preview?.finalTimeSeconds : preview?.hitFactor) != null ? 'text-ink' : 'text-muted'}`}>
                             {isTimeScoring
-                              ? previewFinalTime !== null ? `${previewFinalTime.toFixed(2)}s` : '—'
-                              : previewHf !== null ? previewHf.toFixed(3) : '—'}
+                              ? preview?.finalTimeSeconds != null ? `${preview.finalTimeSeconds.toFixed(2)}s` : '—'
+                              : preview?.hitFactor != null ? preview.hitFactor.toFixed(3) : '—'}
                           </p>
                         </div>
                       </div>
@@ -997,11 +1106,12 @@ export default function ScoringPage() {
                       }
                       const hit = (e.hits ?? 0) > 0;
                       const missed = (e.steelMisses ?? 0) > 0;
+                      const detail = preview?.targetDetails.find((d) => d.targetId === t.id);
                       return (
                         <div key={t.id} className="flex items-center gap-2.5 rounded-lg border border-line bg-panel px-3 py-2">
-                          <span className="text-[12px] font-bold text-ink">T{t.number}</span>
+                          <span className="text-[12px] font-bold text-ink">T{t.number}{t.name ? ` · ${t.name}` : ''}</span>
                           <span className={`ml-auto shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-black uppercase tracking-wide ${hit ? 'border-emerald-400/50 bg-emerald-500/10 text-emerald-300' : missed ? 'border-rose-400/50 bg-rose-500/10 text-rose-300' : 'border-line bg-app text-muted'}`}>
-                            {hit ? 'hit' : missed ? 'miss' : '—'}
+                            {hit ? `hit${detail ? ` +${detail.rawPoints}` : ''}` : missed ? `miss${detail ? ` · ${detail.misses} penalty` : ''}` : '—'}
                           </span>
                         </div>
                       );
@@ -1116,34 +1226,59 @@ export default function ScoringPage() {
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">Calculated stage score</p>
                 <p className="mt-2 text-3xl font-extrabold tracking-tight">
                   {isTimeScoring
-                    ? previewFinalTime !== null ? `${previewFinalTime.toFixed(2)}` : '—'
-                    : previewHf !== null ? previewHf.toFixed(3) : '—'}
+                    ? preview?.finalTimeSeconds != null ? `${preview.finalTimeSeconds.toFixed(2)}` : '—'
+                    : preview?.hitFactor != null ? preview.hitFactor.toFixed(3) : '—'}
                   <span className="ml-1 text-lg font-bold text-muted">{isTimeScoring ? 's' : 'HF'}</span>
                 </p>
+                {(() => {
+                  const s = scoreSummary(editor);
+                  return (
+                    <p className="mt-1.5 text-[11px] tabular-nums text-muted">
+                      A {s.A} · C {s.C} · D {s.D} · ST {s.STEEL} · M {s.M} · NS {s.NS} · P {s.P}
+                    </p>
+                  );
+                })()}
                 <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-2">
                   <div className="rounded-lg bg-white/10 px-3 py-2.5">
                     <small className="text-[11px] text-muted">{isTimeScoring ? 'Raw Time' : 'Raw Points'}</small>
-                    <strong className="mt-0.5 block text-lg font-bold">{Number.isFinite(editTimeN) ? editTimeN.toFixed(2) : '—'}</strong>
+                    <strong className="mt-0.5 block text-lg font-bold tabular-nums">
+                      {isTimeScoring
+                        ? Number.isFinite(editTimeN) ? `${editTimeN.toFixed(2)}s` : '—'
+                        : preview?.rawPoints != null ? preview.rawPoints : '—'}
+                    </strong>
                   </div>
                   <div className="rounded-lg bg-white/10 px-3 py-2.5">
                     <small className="text-[11px] text-muted">{isTimeScoring ? 'Adjust' : 'Penalties'}</small>
-                    <strong className="mt-0.5 block text-lg font-bold">{previewAdjust !== null ? `+${previewAdjust.toFixed(2)}s` : '—'}</strong>
+                    <strong className="mt-0.5 block text-lg font-bold tabular-nums">
+                      {isTimeScoring
+                        ? preview ? `+${preview.timeAdjustmentsSeconds.toFixed(2)}s` : '—'
+                        : preview ? preview.penaltyPoints : '—'}
+                    </strong>
                   </div>
                   <div className="rounded-lg bg-white/10 px-3 py-2.5">
                     <small className="text-[11px] text-muted">{isTimeScoring ? 'Final Time' : 'Net Score'}</small>
-                    <strong className="mt-0.5 block text-lg font-bold">
+                    <strong className="mt-0.5 block text-lg font-bold tabular-nums">
                       {isTimeScoring
-                        ? previewFinalTime !== null ? `${previewFinalTime.toFixed(2)}s` : '—'
-                        : '—'}
+                        ? preview?.finalTimeSeconds != null ? `${preview.finalTimeSeconds.toFixed(2)}s` : '—'
+                        : preview?.netPoints != null ? preview.netPoints : '—'}
                     </strong>
                   </div>
                   <div className="rounded-lg bg-white/10 px-3 py-2.5">
-                    <small className="text-[11px] text-muted">{isTimeScoring ? 'Penalties' : 'Time'}</small>
-                    <strong className="mt-0.5 block text-lg font-bold">
-                      {isTimeScoring ? '—' : Number.isFinite(editTimeN) ? editTimeN.toFixed(2) : '—'}
+                    <small className="text-[11px] text-muted">{isTimeScoring ? 'Penalties (s)' : 'Time'}</small>
+                    <strong className="mt-0.5 block text-lg font-bold tabular-nums">
+                      {isTimeScoring
+                        ? preview
+                          ? `+${(preview.timeAdjustments.miss + preview.timeAdjustments.noShoot + preview.timeAdjustments.procedural + preview.timeAdjustments.other).toFixed(2)}s`
+                          : '—'
+                        : Number.isFinite(editTimeN) ? `${editTimeN.toFixed(2)}s` : '—'}
                     </strong>
                   </div>
                 </div>
+                {!isTimeScoring && targets.some(isSteel) ? (
+                  <p className="mt-2.5 text-[11px] text-muted">
+                    Plates / steel under Comstock: hit = +5 pts, miss = −10 pts.
+                  </p>
+                ) : null}
                 <div className="mt-6">
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-muted">Stage status</p>
                   <div className="mt-1.5">

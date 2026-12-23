@@ -58,6 +58,8 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'shooter.edit',
     'match.view',
     'match.archive',
+    'competitor.manage',
+    'checkin.manage',
     'score.view',
     'score.enter',
     'score.edit',

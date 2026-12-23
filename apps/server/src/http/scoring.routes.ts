@@ -158,6 +158,12 @@ export function scoringRoutes(app: FastifyInstance): void {
       netPoints: out.calculation.netPoints,
       timeSeconds: out.calculation.timeSeconds,
       timeAdjustmentsSeconds: out.calculation.timeAdjustmentsSeconds,
+      timeAdjustments: out.calculation.timeAdjustments,
+      misses: out.calculation.misses,
+      noShootHits: out.calculation.noShootHits,
+      procedurals: out.calculation.procedurals,
+      targetDetails: out.calculation.targetDetails,
+      configErrors: out.calculation.configErrors,
       warnings: out.calculation.warnings,
     };
   });

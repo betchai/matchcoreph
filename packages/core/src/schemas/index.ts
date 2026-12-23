@@ -159,8 +159,9 @@ export const registrationSchema = z.object({
   declaredPowerFactor: z.enum(POWER_FACTORS).default('MINOR'),
   squadId: z.string().nullable().optional(),
   matchNumber: z.string().max(40).nullable().optional(),
+  notes: z.string().max(2000).nullable().optional(),
   status: z.enum(COMPETITOR_STATUSES).default('REGISTERED'),
-  scorePin: z.string().regex(/^\d{4}$/, 'PIN must be exactly 4 digits').optional(),
+  scorePin: z.string().regex(/^\d{4}$/, 'PIN must be exactly 4 digits').nullable().optional(),
   paid: z.boolean().optional(),
   paymentMode: z.enum(PAYMENT_MODES).nullable().optional(),
 });

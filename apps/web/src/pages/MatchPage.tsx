@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
-import { Check, ClipboardList, Crosshair, LayoutDashboard, Radio, Settings2, Trash2, UserCheck, Wallet, BarChart3 } from 'lucide-react';
+import { Check, ClipboardList, Crosshair, LayoutDashboard, Pencil, Radio, Settings2, Trash2, UserCheck, Wallet, BarChart3 } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { fmtDate } from '../lib/format.js';
 import { useOrg } from '../lib/org.js';
 import { useAuth, useOrgPerm, isStageScopedScorekeeper } from '../store/auth.js';
 import { Badge, Button, Card, Empty, ErrorBanner, Input, Select, Spinner } from '../components/ui.js';
+import { RegistrationEditDialog } from '../components/RegistrationEditDialog.js';
 
 type StageRow = { id: string; number: number; name: string; scoringMethod: string; loadType?: string | null };
 type SquadRow = { id: string; name: string; memberCount: number };
@@ -141,6 +142,7 @@ export default function MatchPage() {
   const [stageName, setStageName] = useState('');
   const [squadName, setSquadName] = useState('');
   const [creating, setCreating] = useState('');
+  const [editingReg, setEditingReg] = useState<RegistrationRow | null>(null);
 
   const load = () => {
     setError('');
@@ -156,6 +158,7 @@ export default function MatchPage() {
 
   const org = useOrg(orgId);
   const canManageAssignments = useOrgPerm(orgId, 'assignment.manage');
+  const canEditRegistrations = useOrgPerm(orgId, 'competitor.manage');
   const roles = useAuth((s) => s.roles);
   const scopedToStage = isStageScopedScorekeeper(roles, orgId);
 
@@ -366,6 +369,13 @@ export default function MatchPage() {
                     </td>
                     <td className="py-1.5 text-xs text-muted">{r.divisionName ?? '—'}</td>
                     <td className="py-1.5 text-right text-xs text-muted">{r.squadName ?? null}</td>
+                    {canEditRegistrations ? (
+                      <td className="w-20 py-1.5 text-right">
+                        <Button kind="ghost" className="px-2 py-1 text-xs" onClick={() => setEditingReg(r)} title="Edit registration">
+                          <Pencil className="h-3.5 w-3.5" /> Edit
+                        </Button>
+                      </td>
+                    ) : null}
                   </tr>
                 ))}
               </tbody>
@@ -373,6 +383,17 @@ export default function MatchPage() {
           </div>
         )}
       </Card>
+
+      {editingReg ? (
+        <RegistrationEditDialog
+          orgId={orgId}
+          matchId={matchId}
+          registrationId={editingReg.id}
+          shooterName={`${editingReg.lastName}, ${editingReg.firstName}`}
+          onClose={() => setEditingReg(null)}
+          onSaved={load}
+        />
+      ) : null}
     </div>
   );
 }

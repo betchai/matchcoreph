@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Check, CheckCircle2, ChevronRight, Circle, Download, Rocket, UserPlus } from 'lucide-react';
+import { Check, CheckCircle2, ChevronRight, Circle, Download, Pencil, Rocket, UserPlus } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { useOrgPerm } from '../store/auth.js';
 import { Badge, Button, Card, ComboBox, Empty, ErrorBanner, Field, Input, Notice, PageHeader, Select, Spinner, Table, Td, Th } from '../components/ui.js';
+import { RegistrationEditDialog } from '../components/RegistrationEditDialog.js';
 
 type MatchView = {
   id: string;
@@ -729,6 +730,7 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
   const [payment, setPayment] = useState('');
   const [busy, setBusy] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<RegistrationRow | null>(null);
   const [bulkClass, setBulkClass] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
 
@@ -749,6 +751,8 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
       .then(([regs, sqs]) => { setRows(regs); setSquads(sqs); })
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load'));
   };
+  // Refresh both the registration list and the match view (feesCollected/paid totals).
+  const reloadAll = () => { load(); onSaved(); };
 
   useEffect(load, [orgId, matchId]);
 
@@ -991,6 +995,23 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
       {rows.length === 0 ? (
         <Empty>No competitors yet.</Empty>
       ) : (
+        <>
+          {(() => {
+            const paidCount = rows.filter((r) => r.paid).length;
+            const collected = Math.round(registrationFee * paidCount * 100) / 100;
+            return (
+              <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-line bg-app px-3 py-2 text-xs text-muted">
+                <span><span className="font-semibold text-ink">{rows.length}</span> registered</span>
+                <span><span className="font-semibold text-ink">{paidCount}</span> paid</span>
+                <span>
+                  <span className="font-semibold text-ink">
+                    ₱{collected.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>{' '}collected
+                  {registrationFee > 0 ? <span className="text-muted"> (₱{registrationFee.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} × {paidCount})</span> : <span className="text-amber-600"> — set a registration fee in Basics</span>}
+                </span>
+              </div>
+            );
+          })()}
         <div className="max-h-[28rem] overflow-auto">
           <Table>
             <thead className="sticky top-0">
@@ -1005,6 +1026,7 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
                 <Th>Status</Th>
                 <Th>Verify</Th>
                 <Th>Paid</Th>
+                {canRegister ? <Th>Edit</Th> : null}
               </tr>
             </thead>
             <tbody>
@@ -1118,7 +1140,7 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
                           type="button"
                           onClick={() => {
                             void api(`/api/orgs/${orgId}/matches/${matchId}/registrations/${r.id}`, { method: 'PATCH', json: { paid: !r.paid } })
-                              .then(load)
+                              .then(reloadAll)
                               .catch((err) => setError(err instanceof Error ? err.message : 'Could not update payment'));
                           }}
                           className={r.paid
@@ -1137,7 +1159,7 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
                           value={r.paymentMode ?? ''}
                           onChange={(e) => {
                             void api(`/api/orgs/${orgId}/matches/${matchId}/registrations/${r.id}`, { method: 'PATCH', json: { paymentMode: e.target.value || null } })
-                              .then(load)
+                              .then(reloadAll)
                               .catch((err) => setError(err instanceof Error ? err.message : 'Could not update payment mode'));
                           }}
                         >
@@ -1149,12 +1171,35 @@ function RegistrationsForm({ orgId, matchId, matchName, registrationFee, divisio
                       ) : null}
                     </div>
                   </Td>
+                  {canRegister ? (
+                    <Td>
+                      <Button kind="ghost" className="px-2 py-1 text-xs" onClick={() => setEditing(r)} title="Edit registration">
+                        <Pencil className="h-3.5 w-3.5" /> Edit
+                      </Button>
+                    </Td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
           </Table>
         </div>
+        </>
       )}
+
+      {editing ? (
+        <RegistrationEditDialog
+          orgId={orgId}
+          matchId={matchId}
+          registrationId={editing.id}
+          shooterName={`${editing.lastName}, ${editing.firstName}`}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            load();
+            onSaved();
+            setNotice('Registration updated.');
+          }}
+        />
+      ) : null}
     </FieldBlock>
   );
 }
